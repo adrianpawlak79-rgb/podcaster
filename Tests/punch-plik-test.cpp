@@ -204,6 +204,14 @@ int main()
         cw.getSiblingFile ("Odcinek poprawka_2026-11-27.wersy.txt").replaceWithText ("");
         dir.getChildFile ("Odcinek_2026-11-27__miks.wav").replaceWithText ("stary miks");
         dir.getChildFile ("Odcinek_2026-11-27__miks.mp3").replaceWithText ("stary miks");
+        // nowy zapis: "Gotowe odcinki/Odcinek.mp3" + lista przy nagraniu (FinishedFiles.h)
+        const auto doneDir = zs::gotowe::folderFor (ow);
+        doneDir.createDirectory();
+        const auto doneMp3 = doneDir.getChildFile ("Odcinek.mp3");
+        doneMp3.replaceWithText ("gotowy");
+        zs::gotowe::remember (ow, { doneMp3 });
+        ok (zs::gotowe::hasMix (ow) && zs::gotowe::titleFromRecording (ow) == "Odcinek",
+            "gotowe: lista przy nagraniu, tytul bez daty");
 
         // z podkladem dlugosc musi sie zgadzac: 1,5 s poprawki na 2,0 s fragmentu -> odmowa, nic nie ruszone
         const auto refused = zs::replaceRecordedRange (ow, cw, 0.5, 2.5, true);
@@ -230,13 +238,30 @@ int main()
         ok (! cw.existsAsFile() && ! cw.getSiblingFile ("Odcinek poprawka_2026-11-27.wersy.txt").existsAsFile()
                 && r.correctionCopy.existsAsFile() && r.correctionCopy.getParentDirectory().getFileName() == "surowe",
             "podmiana: plik poprawki przeniesiony do 'surowe' (nie ma go na liscie nagran)");
-        ok (r.staleMixes == 2 && ! dir.getChildFile ("Odcinek_2026-11-27__miks.wav").existsAsFile()
+        ok (! doneMp3.existsAsFile() && ! zs::gotowe::sidecar (ow).existsAsFile() && ! zs::gotowe::hasMix (ow),
+            "podmiana: gotowy odcinek sprzed poprawki odsuniety do 'surowe'");
+        ok (r.staleMixes == 3 && ! dir.getChildFile ("Odcinek_2026-11-27__miks.wav").existsAsFile()
                 && ! dir.getChildFile ("Odcinek_2026-11-27__miks.mp3").existsAsFile(),
             "podmiana: stary miks (wav i mp3) przeniesiony do 'surowe'");
         ok (dir.findChildFiles (juce::File::findFiles, false, "*.tmp*").isEmpty(), "podmiana: brak plikow tymczasowych");
         ok (dir.findChildFiles (juce::File::findFiles, false, "Odcinek*").size() == 2,
             "podmiana: w folderze nagran zostaje tylko nagranie i jego zapis wersow");
 
+        {
+            namespace G = zs::gotowe;
+            const auto sn = G::safeName (juce::String::fromUTF8 ("Rozmowa: \"Żółć\" / 2?"));
+            ok (! sn.containsAnyOf ("\\/:*?\"<>|") && sn.contains (juce::String::fromUTF8 ("Żółć")),
+                "gotowe: nazwa bez znakow zakazanych w Windows");
+            ok (G::safeName (juce::String::fromUTF8 ("Żółć.  ")) == juce::String::fromUTF8 ("Żółć") && G::safeName ("") == "Odcinek",
+                "gotowe: polskie litery zostaja, bez kropki na koncu, pusta -> Odcinek");
+            const auto fd = dir.getChildFile ("kolizja"); fd.createDirectory();
+            ok (G::freeTarget (fd, "A").getFileName() == "A.wav", "gotowe: bez kolizji bez numeru");
+            fd.getChildFile ("A.mp3").replaceWithText ("x");
+            ok (G::freeTarget (fd, "A").getFileName() == "A (2).wav", "gotowe: kolizja -> (2)");
+            ok (G::titleFromRecording (juce::File ("/x/Odcinek 5_2026-11-28_10-15-00(2).wav")) == "Odcinek 5",
+                "gotowe: tytul z nagrania z numerem kolizji");
+            fd.deleteRecursively();
+        }
         // z podkladem (stala dlugosc): blok nagrany przed rozbiegiem (QA W6)
         // pomijany — poprawka = ten sam sinus po 512 probkach smieci
         const auto lw = dir.getChildFile ("Lead_2026-11-27.wav");

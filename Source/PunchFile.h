@@ -18,6 +18,7 @@
 #pragma once
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include "FinishedFiles.h"
 
 #include "DSP/LineLog.h"
 #include "DSP/Punch.h"
@@ -449,6 +450,14 @@ inline PunchResult replaceRecordedRange (const juce::File& wav, const juce::File
                                                             f.getFileExtension(), false);
         if (f.moveFileTo (target)) ++res.staleMixes;
     }
+    // gotowe odcinki z tego nagrania (FinishedFiles.h) tez sa sprzed poprawki
+    for (const auto& f : zs::gotowe::listed (wav))
+    {
+        const auto target = rawDir.getNonexistentChildFile (res.rawCopy.getFileNameWithoutExtension() + " gotowy "
+                                                            + f.getFileNameWithoutExtension(), f.getFileExtension(), false);
+        if (f.moveFileTo (target)) ++res.staleMixes;
+    }
+    zs::gotowe::sidecar (wav).deleteFile();
     if (correction.existsAsFile() && correction.getParentDirectory() != rawDir)
     {
         const auto corrBase = correction.getFileNameWithoutExtension();

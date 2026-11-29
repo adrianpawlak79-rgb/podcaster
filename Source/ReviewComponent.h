@@ -64,6 +64,7 @@
 #include "DSP/Doubts.h"
 #include "DSP/LineLog.h"
 #include "PunchFile.h"
+#include "FinishedFiles.h"
 #include <limits>
 #include <memory>
 #include <regex>
@@ -236,7 +237,7 @@ public:
     std::function<void (int flowStep)> onOpenHelp;
     /** Autor odcinkow z Ustawien (tag ID3 w MP3); brak = puste pole autora. */
     std::function<juce::String()> authorProvider;
-    /** "Nowy projekt" na ekranie Gotowe: do ekranu startowego. */
+    /** "Nowy odcinek" na ekranie Gotowe: do ekranu startowego. */
     std::function<void()> onNewProject;
 
     /** Co kreator zmierzyl w pokoju. Ustawiac przed load(): miks szuka wtedy
@@ -340,8 +341,9 @@ public:
         trimUndoButton.setTooltip (PL ("Przywróć ciszę na początku i końcu nagrania"));
         trimUndoButton.onClick = [this] { undoEdgeTrim(); };
         addChildComponent (trimUndoButton);
-        doubtCutButton.onClick = [this] { cutSelection(); };
-        doubtFixButton.onClick = [this] { recordCorrection(); };
+        // przyciski karty dzialaja od razu na biezacym miejscu (bez wczesniejszego odsluchu)
+        doubtCutButton.onClick = [this] { ensureDoubtSelection(); cutSelection(); };
+        doubtFixButton.onClick = [this] { ensureDoubtSelection(); recordCorrection(); };
         doubtFixButton.setButtonText (PL ("Nagraj poprawkę"));
         addChildComponent (doubtCutButton); addChildComponent (doubtFixButton);
 
@@ -406,7 +408,7 @@ public:
         };
         addAndMakeVisible (flow);
 
-        editToggle.setButtonText(PL("← Wróć do odsłuchu"));
+        editToggle.setButtonText(PL("← Posłuchaj i popraw"));
         editToggle.onClick=[this] { enterFinal(); };
         detailsToggle.setButtonText(PL("Zaawansowane ustawienia"));
         detailsToggle.onClick=[this] { detailsMode=!detailsMode;resized();repaint(); };
@@ -457,19 +459,27 @@ public:
         folderButton.setButtonText (PL("Pokaż w folderze"));
         folderButton.onClick = [this] { (doneMode ? saved : (saved.existsAsFile() ? saved : file)).revealToUser(); };
         addAndMakeVisible (folderButton);
-        doneEditButton.setButtonText (PL("← Wróć do odsłuchu"));
-        doneEditButton.setTooltip (PL ("Posłuchaj nagrania jeszcze raz, wytnij albo popraw fragment, potem miks i zapis ponownie."));
+        copyPathButton.setButtonText (PL("Kopiuj ścieżkę"));
+        copyPathButton.onClick = [this] {
+            const auto f = savedMp3 != juce::File() ? savedMp3 : saved;
+            if (f == juce::File()) return;
+            juce::SystemClipboard::copyTextToClipboard (f.getFullPathName());
+            copyPathButton.setButtonText (PL("Skopiowano ✓"));
+        };
+        addChildComponent (copyPathButton);
+        doneEditButton.setButtonText (PL("← Posłuchaj i popraw"));
+        doneEditButton.setTooltip (PL ("Wróć do „Posłuchaj i popraw”: wytnij albo nagraj poprawkę, potem miks i zapis jeszcze raz."));
         doneEditButton.onClick = [this] { enterFinal(); };
-        // Nowe nagranie tego samego projektu (ten sam tekst i podklad) — wraca
+        // Nowe nagranie tego samego odcinka (ten sam tekst i podklad) — wraca
         // na ekran nagrywania jak przed #142 (QA B1). Poprawka fragmentu jest
         // na ekranie "Posluchaj i popraw" ("Nagraj poprawke").
 
         retakeButton.setButtonText (PL("Nagraj od nowa"));
-        retakeButton.setTooltip (PL("Nowe nagranie tego samego projektu (ten sam tekst i podkład). Obecne nagranie zostaje na dysku."));
+        retakeButton.setTooltip (PL("Nowe nagranie tego samego odcinka (ten sam tekst i podkład). Obecne nagranie zostaje na dysku."));
         retakeButton.onClick = [this] { if (job == nullptr && onClose) onClose(); };
         addChildComponent (retakeButton);
-        newProjectButton.setButtonText (PL("Nowy projekt"));
-        newProjectButton.setTooltip (PL("Ekran startowy: inna nazwa, inny rodzaj nagrania. Ten projekt zostaje na dysku."));
+        newProjectButton.setButtonText (PL("Nowy odcinek"));
+        newProjectButton.setTooltip (PL("Zacznij kolejny odcinek. Ten zostaje na dysku."));
         newProjectButton.onClick = [this] { if (job == nullptr && onNewProject) onNewProject(); };
         addAndMakeVisible (doneEditButton); addChildComponent (newProjectButton);
         profileButton.onClick = [this] { rememberProfile(); };
@@ -847,10 +857,13 @@ public:
         std::vector<zs::TourStep> s;
         if (doneMode)
         {
-            s.push_back (T::of (folderButton, T::T ("„Pokaż w folderze” otwiera folder z gotowymi plikami WAV i MP3.")));
-            s.push_back (T::of (doneEditButton, T::T ("„Wróć do odsłuchu” — jeszcze coś wyciąć albo poprawić; potem miks i zapis jeszcze raz.")));
-            s.push_back (T::of (retakeButton, T::T ("„Nagraj od nowa” zaczyna nowe nagranie tego samego projektu. Obecne zostaje na dysku.")));
-            s.push_back (T::of (newProjectButton, T::T ("„Nowy projekt” wraca na ekran startowy — kolejny odcinek.")));
+            // dymek przy przyciskach pod sciezka: nie zaslania zdania o braku MP3 i nie obiecuje MP3, gdy go nie ma
+            s.push_back (T::both (folderButton, copyPathButton, savedMp3 != juce::File()
+                ? T::T ("„Pokaż w folderze” otwiera folder z gotowym odcinkiem (MP3 i WAV). „Kopiuj ścieżkę” — wkleisz ją przy wysyłaniu pliku na stronę serwisu.")
+                : T::T ("„Pokaż w folderze” otwiera folder z gotowym plikiem WAV. „Kopiuj ścieżkę” kopiuje jego pełną ścieżkę.")));
+            s.push_back (T::of (doneEditButton, T::T ("„Posłuchaj i popraw” — jeszcze coś wyciąć albo nagrać poprawkę; potem miks i zapis jeszcze raz.")));
+            s.push_back (T::of (retakeButton, T::T ("„Nagraj od nowa” zaczyna nowe nagranie tego samego odcinka. Obecne zostaje na dysku.")));
+            s.push_back (T::of (newProjectButton, T::T ("„Nowy odcinek” wraca na ekran startowy.")));
         }
         else if (finalMode)
         {
@@ -869,7 +882,7 @@ public:
                          T::T ("Trzy brzmienia głosu. Ta sama głośność, więc porównasz je uczciwie. Kliknij, żeby przeliczyć miks.")));
             s.push_back (T::of (abButton, T::T ("Przełącznik „Przed miksem” i „Po miksie” (klawisz Tab): usłyszysz, co zmienił miks.")));
             s.push_back (T::of (detailsToggle, T::T ("Zaawansowane ustawienia — dla ciekawych. Zwykle nie trzeba ich ruszać.")));
-            s.push_back (T::of (editToggle, T::T ("„Wróć do odsłuchu” — jeszcze coś wyciąć albo poprawić. Miks policzy się potem od nowa.")));
+            s.push_back (T::of (editToggle, T::T ("„← Posłuchaj i popraw” — jeszcze coś wyciąć albo nagrać poprawkę. Miks policzy się potem od nowa.")));
             s.push_back (T::of (saveButton, T::T ("Brzmi dobrze? „Akceptuję — miksuj całość”. Program zmiksuje cały odcinek i zapisze pliki WAV i MP3.")));
         }
         return s;
@@ -1222,7 +1235,7 @@ public:
                                                                   &replaceButton, &startHandle, &endHandle, &selection, &trimUndoButton }) c->setVisible (false);
         if (doneMode) { layoutDone(); return; }
         doneEditButton.setVisible (false); retakeButton.setVisible (false); profileButton.setVisible (false); newProjectButton.setVisible (false);
-        savedPath.setVisible (false); savedName.setVisible (false);
+        savedPath.setVisible (false); savedName.setVisible (false); copyPathButton.setVisible (false);
         playButton.setVisible (true); abButton.setVisible (true);
         saveButton.setVisible (true); editToggle.setVisible (true);
         zs::Look::setKind (folderButton, zs::ui::ButtonKind::Secondary);
@@ -1283,7 +1296,8 @@ public:
         detailsToggle.setBounds (tools.removeFromLeft (toolW));
         // obok "Ukryj zaawansowane", nie w rogu nad kaflami - tam nikt go nie widzial (Adrian 25.10)
         defaultsButton.setVisible (detailsMode);
-        folderButton.setBounds (tools.removeFromRight (juce::jmin (172, tools.getWidth()))); folderButton.setVisible (true);
+        // bez "Pokaz w folderze" przed zapisem (audyt 29.11): gotowy plik jest dopiero na ekranie Gotowe
+        folderButton.setVisible (false);
         if (detailsMode)
         {
             // caly napis; gdy sie nie miesci (960x640) — krotszy, nadal jasny
@@ -1323,7 +1337,7 @@ public:
         auto actions = side.removeFromBottom (80);
         saveButton.setBounds (actions.removeFromBottom (36)); actions.removeFromBottom (8);
         editToggle.setBounds (actions.removeFromBottom (36));
-        editToggle.setButtonText (PL("← Wróć do odsłuchu"));
+        editToggle.setButtonText (PL("← Posłuchaj i popraw"));
         assessment.setVisible (true);
         assessment.setBounds (side);
 
@@ -1336,7 +1350,7 @@ public:
         if (finalMode) { paintFinal (g); return; }
         g.fillAll (Ink::bg());
         zs::ScreenFrame::paint (g, getLocalBounds(), file.getFileNameWithoutExtension(),
-            PL("Spacja — odtwarzanie · Tab — przed / po · Esc — wróć do odsłuchu"));
+            PL("Spacja — odtwarzanie · Tab — przed / po · Esc — wróć do „Posłuchaj i popraw”"));
         auto side = zs::ScreenFrame::sidebar (getLocalBounds());
         zs::ScreenFrame::paintPanel (g, side);
         auto main = zs::ScreenFrame::paintHead (g, getLocalBounds(), PL("04 / MIKS"), PL("Wybierz brzmienie"), subtitle());
@@ -1359,7 +1373,7 @@ public:
         // sama nazwa pliku — pelna sciezka zajmowala dwa wiersze; folder otwiera "Pokaz w folderze"
         if (!detailsMode && file != juce::File() && summary.getHeight() > 130)
             zs::ScreenFrame::wrapped (g, PL("Nagranie: ") + file.getFileName()
-                                        + (saved.existsAsFile() ? PL("   ·   Miks: ") + saved.getFileName() : juce::String()),
+                                        + (saved.existsAsFile() ? PL("   ·   Gotowy odcinek: ") + saved.getFileName() : juce::String()),
                                       summary.removeFromBottom (20), juce::Font (zs::type::small), Ink::textDim());
     }
 
@@ -1380,13 +1394,23 @@ private:
         assistToggle.setBounds (getWidth() - 296 - 8 - zs::AssistantToggle::width, 14, zs::AssistantToggle::width, zs::AssistantToggle::height);
         assistToggle.setVisible (true);
         auto main = doneContent();
-        main.removeFromTop (68 + 10 + 18 + 40 + 44 + 8);
-        folderButton.setBounds (main.removeFromTop (40).withSizeKeepingCentre (220, 40));
-        folderButton.setVisible (true);
-        folderButton.setEnabled (saved.existsAsFile());
+        main.removeFromTop (doneHeadH());
+        // gdzie jest plik: nazwa i pelna sciezka folderu (skrocona srodkiem), pod nia dwa przyciski
+        auto pathBox = main.removeFromTop (48).reduced (12, 0);
+        savedPath.setBounds (pathBox); savedPath.setVisible (true);
+        savedPath.setText (savedPathText (juce::jmax (24, pathBox.getWidth() / 7)), false);
+        main.removeFromTop (8);
+        auto buttons = main.removeFromTop (40);
+        const int bw = juce::jmin (210, (buttons.getWidth() - 12) / 2);
+        buttons = buttons.withSizeKeepingCentre (2 * bw + 12, 40);
+        folderButton.setBounds (buttons.removeFromLeft (bw)); buttons.removeFromLeft (12);
+        copyPathButton.setBounds (buttons);
+        folderButton.setVisible (true); copyPathButton.setVisible (true);
+        folderButton.setEnabled (saved.existsAsFile()); copyPathButton.setEnabled (saved.existsAsFile());
         zs::Look::setKind (folderButton, zs::ui::ButtonKind::Primary);
-        main.removeFromTop (12);
-        savedPath.setBounds (main.removeFromTop (72).reduced (12, 0)); savedPath.setVisible (true);
+        zs::Look::setKind (copyPathButton, zs::ui::ButtonKind::Secondary);
+        copyPathButton.setTooltip (PL("Kopiuje pełną ścieżkę pliku ") + (savedMp3 != juce::File() ? PL("MP3") : PL("WAV"))
+                                   + PL(" — wkleisz ją w oknie wyboru pliku na stronie serwisu."));
         auto side = zs::ScreenFrame::sidebar (getLocalBounds()).reduced (22, 24);
         side.removeFromTop (40 + 24);
         savedName.setBounds (side.removeFromTop (44)); savedName.setVisible (true);
@@ -1418,11 +1442,12 @@ private:
             return { PL("Nie publikuj tej wersji: nagranie lub miks wymaga sprawdzenia."), false };
         if (review.nearlySilent())
             return { PL("Sprawdź przed publikacją: nagranie jest prawie ciche. Mikrofon mógł nie dochodzić do programu."), false };
-        if (review.verdict() >= 1)
-            return { juce::String::fromUTF8 (review.verdictLine().c_str()), false };
+        // Miejsca do odsluchu (watpliwosci) byly do rozstrzygniecia przed zapisem,
+        // na osi w "Posluchaj i popraw" — tu ich nie ma, wiec o nich nie mowimy
+        // (audyt 29.11: "Posluchaj 3 miejsc... nie wymagaja poprawki" na ekranie bez osi).
         if (savedMp3 == juce::File())
-            return { PL("Miks zapisany jako WAV, ale bez MP3. Powód jest niżej."), false };
-        return { PL("Gotowe do publikacji."), true };
+            return { mp3Problem.isNotEmpty() ? mp3ProblemSentence() : PL("Miks zapisany jako WAV, ale bez MP3."), false };
+        return { PL("Plik MP3 gotowy do wrzucenia na Spotify, YouTube lub inny serwis."), true };
     }
     /** Dlaczego nie ma MP3 — jedno zdanie i co z tym zrobic. */
     juce::String mp3ProblemSentence() const
@@ -1436,14 +1461,20 @@ private:
             return PL("MP3 nie powstał: zapis MP3 działa tylko w Windows. WAV jest gotowy.");
         return PL("MP3 nie powstał (") + p + PL("). WAV jest zapisany i można go użyć.");
     }
+    /** Nazwa pliku i pelna sciezka folderu (skrocona srodkiem do maxChars). */
+    juce::String savedPathText (int maxChars) const
+    {
+        if (saved == juce::File()) return {};
+        const auto shown = savedMp3 != juce::File() ? savedMp3.getFileName() + PL("  (i ") + saved.getFileName() + ")"
+                                                    : saved.getFileName();
+        return PL("Plik: ") + shown + PL("\nFolder: ")
+             + zs::gotowe::elideMiddle (saved.getParentDirectory().getFullPathName(), maxChars - 8);
+    }
     /** Tagi ID3: tytul z nazwy nagrania, autor z Ustawien, numer odcinka z nazwy. */
     zs::id3::Tags mp3Tags() const
     {
-        auto name = file.getFileNameWithoutExtension().upToFirstOccurrenceOf ("__", false, false).toStdString();
         // recorder dopisuje do nazwy znacznik czasu: "Odcinek 5_2026-11-28_10-15-00"
-        static const std::regex stamp (R"(_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$)");
-        const auto bare = std::regex_replace (name, stamp, "");
-        if (! bare.empty()) name = bare;
+        const auto name = zs::gotowe::titleFromRecording (file).toStdString();
         zs::id3::Tags t;
         t.title   = name;
         t.artist  = authorProvider ? authorProvider().toStdString() : std::string();
@@ -1463,11 +1494,14 @@ private:
         return f.replaceWithData (tagged.data(), tagged.size());
     }
     bool doneTight() const { return getHeight() < 720; }
+    int doneVerdictH() const { return 56; }
+    /** Wysokosc naglowka Gotowe: znak, napis, tytul, werdykt, odstep. */
+    int doneHeadH() const { return 68 + 10 + 18 + 40 + doneVerdictH() + 8; }
     int doneButtonH() const { return doneTight() ? 32 : 36; }
     int doneButtonGap() const { return doneTight() ? 6 : 8; }
     void paintDone (juce::Graphics& g) {
         g.fillAll (Ink::bg());
-        zs::ScreenFrame::paint (g, getLocalBounds(), file.getFileNameWithoutExtension(), PL("Plik zapisany na dysku · Esc — wróć do odsłuchu"));
+        zs::ScreenFrame::paint (g, getLocalBounds(), file.getFileNameWithoutExtension(), PL("Plik zapisany na dysku · Esc — wróć do „Posłuchaj i popraw”"));
         auto side = zs::ScreenFrame::sidebar (getLocalBounds());
         zs::ScreenFrame::paintPanel (g, side);
         auto main = doneContent();
@@ -1480,24 +1514,22 @@ private:
         check.lineTo (emblem.getX()+30, emblem.getY()+43); check.lineTo (emblem.getX()+48, emblem.getY()+25);
         g.setColour (Ink::green()); g.strokePath (check, juce::PathStrokeType (5, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         main.removeFromTop (10);
-        g.setColour (Ink::textDim()); g.setFont (juce::Font (zs::type::tiny, juce::Font::bold));
-        g.drawText (PL("04 / ZAPISANE"), main.removeFromTop (18), juce::Justification::centred);
-        g.setColour (Ink::textNow()); g.setFont (juce::Font (zs::type::title, juce::Font::bold));
-        g.drawText (PL("Odcinek zapisany"), main.removeFromTop (40), juce::Justification::centred);
-        // Werdykt dla laika: zielone "Gotowe do publikacji" albo pomaranczowe zdanie, co sprawdzic.
+        // Werdykt dla laika: gratulacje i "gotowy do publikacji" albo pomaranczowe zdanie,
+        // co sprawdzic (nagranie/miks, prawie cisza, brak MP3).
         const auto verdict = doneVerdict();
-        g.setColour (verdict.good ? Ink::green() : Ink::yellow());
-        g.setFont (juce::Font (zs::type::body, juce::Font::bold));
-        g.drawFittedText (verdict.text, main.removeFromTop (44).reduced (12, 0), juce::Justification::centred, 2);
-        if (savedMp3 == juce::File() && mp3Problem.isNotEmpty())
-        {
-            auto note = juce::Rectangle<int> (main.getX(), savedPath.getBottom() + 2, main.getWidth(), 44).reduced (12, 0);
-            g.setColour (Ink::yellow()); g.setFont (juce::Font (zs::type::small));
-            g.drawFittedText (mp3ProblemSentence(), note, juce::Justification::centred, 3);
-        }
+        const bool publish = verdict.good;
+        const bool fine = ! damagedRecording && review.mixValid() && ! review.nearlySilent();
+        g.setColour (fine ? Ink::green() : Ink::textDim()); g.setFont (juce::Font (zs::type::tiny, juce::Font::bold));
+        g.drawText (fine ? PL("GRATULACJE!") : PL("ZAPISANE"), main.removeFromTop (18), juce::Justification::centred);
+        g.setColour (Ink::textNow()); g.setFont (juce::Font (zs::type::title, juce::Font::bold));
+        g.drawFittedText (fine && publish ? PL("Odcinek gotowy do publikacji") : PL("Odcinek zapisany"),
+                          main.removeFromTop (40), juce::Justification::centred, 1);
+        g.setColour (publish ? Ink::green() : Ink::yellow());
+        g.setFont (juce::Font (publish ? zs::type::body : zs::type::small, juce::Font::bold));
+        g.drawFittedText (verdict.text, main.removeFromTop (doneVerdictH()).reduced (12, 0), juce::Justification::centred, 3);
         side = side.reduced (22, 24);
         g.setColour (Ink::textNow()); g.setFont (juce::Font (zs::type::heading, juce::Font::bold));
-        g.drawText (PL("Plik końcowy"), side.removeFromTop (40), juce::Justification::centredLeft);
+        g.drawText (PL("Gotowy odcinek"), side.removeFromTop (40), juce::Justification::centredLeft);
         g.setFont (juce::Font (zs::type::small)); g.setColour (Ink::textDim());
         // rowny rytm: etykieta, wartosc, odstep (nazwa pliku w polu do zaznaczenia, 2 wiersze)
         g.drawText (PL("Nazwa"), side.removeFromTop (24), juce::Justification::centredLeft);
@@ -1524,7 +1556,7 @@ private:
         {
             g.setColour (Ink::textDim()); g.setFont (juce::Font (zs::type::tiny));
             // bez podkladu: tor mierzy mono, plik ma ten kanal dwa razy (Loudness.h)
-            g.drawText (plr::plNumber (withBed ? bed.lufs : mix::dualMonoLufs (review.whatIDid().lufsAfter)) + PL(" LUFS · szczyt ")
+            g.drawText (PL("Szczegóły: ") + plr::plNumber (withBed ? bed.lufs : mix::dualMonoLufs (review.whatIDid().lufsAfter)) + PL(" LUFS · szczyt ")
                             + plr::plNumber (withBed ? bed.peakDbtp : review.whatIDid().peakAfter) + " dBTP",
                         side.removeFromTop (20), juce::Justification::centredLeft);
             g.setFont (juce::Font (zs::type::small));
@@ -1702,8 +1734,11 @@ private:
             replaceButton.setButtonText (w < 150 ? PL ("Popraw") : PL ("Nagraj poprawkę"));
         }
         main.removeFromTop (6);
-        selection.setVisible (true); selection.setBounds (main.removeFromTop (24));
-        feedbackArea = main.removeFromTop (juce::jmin (44, main.getHeight()));
+        // jedna linia statusu (audyt 29.11): po cieciu sam komunikat, bez wcietego "Brak zaznaczenia" nad nim
+        const bool statusOnly = ! hasSelection() && note.isNotEmpty();
+        selection.setBorderSize ({});
+        selection.setVisible (! statusOnly); selection.setBounds (main.removeFromTop (statusOnly ? 4 : 24));
+        feedbackArea = main.removeFromTop (juce::jmin (statusOnly ? 64 : 44, main.getHeight()));
         // przyciecie ciszy po wczytaniu: "Cofnij" obok komunikatu (do pierwszego ciecia)
         if (trimUndoable() && feedbackArea.getWidth() > 300)
         {
@@ -1715,9 +1750,8 @@ private:
 
         // prawy panel: watpliwosci (podsumowanie, biezace miejsce), zapis
         auto side = zs::ScreenFrame::sidebar (getLocalBounds()).reduced (22, 24);
-        auto actions = side.removeFromBottom (2 * bh + 8);
-        folderButton.setBounds (actions.removeFromBottom (bh)); folderButton.setVisible (true); actions.removeFromBottom (8);
-        zs::Look::setKind (folderButton, zs::ui::ButtonKind::Secondary);
+        auto actions = side.removeFromBottom (bh);
+        folderButton.setVisible (false);
         saveButton.setBounds (actions); saveButton.setVisible (true);
         saveButton.setButtonText (PL ("Dalej: miks →"));
         side.removeFromTop (32);
@@ -1728,7 +1762,12 @@ private:
         for (auto* b : { &keepButton, &doubtCutButton, &doubtFixButton }) b->setVisible (card);
         if (card)
         {
-            auto c = side.removeFromTop (juce::jmin (side.getHeight() - 8, (tight ? 92 : 104) + 2 * bh + 8 + 12));
+            // karta tak wysoka jak tekst miejsca: bez pustego pasa nad przyciskami
+            juce::AttributedString why;
+            why.append (juce::String::fromUTF8 (doubts[(size_t) doubtIndex].why.c_str()), juce::Font (zs::type::small));
+            juce::TextLayout tl; tl.createLayout (why, (float) (side.getWidth() - 20));
+            const int textH = 18 + 2 + (int) std::ceil (tl.getHeight()) + 8;
+            auto c = side.removeFromTop (juce::jmin (side.getHeight() - 8, textH + 2 * bh + 8 + 4 + 16));
             doubtCard = c;
             c = c.reduced (10, 8);
             doubtTextArea = c.removeFromTop (c.getHeight() - 2 * bh - 8 - 4);
@@ -1911,10 +1950,10 @@ private:
         if (job != nullptr || isThreadRunning()) return;
         player.pause();
         juce::AlertWindow::showYesNoCancelBox (juce::AlertWindow::QuestionIcon, PL ("Wrócić do nagrania?"),
-            PL ("Chcesz poprawić fragment czy nagrać wszystko od nowa?\n\n")
-            + PL ("„Popraw fragment” — zaznaczysz miejsce na fali i nagrasz tylko je; reszta zostaje.\n")
-            + PL ("„Nagraj od nowa” — nowe nagranie tego projektu; obecne zostaje na dysku."),
-            PL ("Popraw fragment"), PL ("Nagraj od nowa"), PL ("Anuluj"), this,
+            PL ("Chcesz nagrać poprawkę fragmentu czy wszystko od nowa?\n\n")
+            + PL ("„Nagraj poprawkę” — zaznaczysz miejsce na fali i nagrasz tylko je; reszta zostaje.\n")
+            + PL ("„Nagraj od nowa” — nowe nagranie tego odcinka; obecne zostaje na dysku."),
+            PL ("Nagraj poprawkę"), PL ("Nagraj od nowa"), PL ("Anuluj"), this,
             juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<ReviewComponent> (this)] (int r)
             {
                 if (safe == nullptr) return;
@@ -2030,7 +2069,12 @@ private:
                                + (withMusic ? PL ("wyciszenia") : PL ("wycięcia")) + PL (" albo poprawki."),
                                juce::dontSendNotification);
         selection.setColour (juce::Label::textColourId, hasSelection() ? Ink::textNow() : Ink::textDim());
-        if (finalMode) { updateMontageButtons(); positionHandles(); }
+        if (finalMode)
+        {
+            // linia statusu: zaznaczenie albo komunikat po cieciu (layoutFinal)
+            if (selection.isVisible() == (! hasSelection() && note.isNotEmpty())) resized();
+            updateMontageButtons(); positionHandles();
+        }
         repaint();
     }
 
@@ -2323,13 +2367,25 @@ private:
             if (! kept) doubts.push_back (std::move (d));
         }
         if (doubtIndex >= (int) doubts.size()) doubtIndex = -1;
+        // Karta z przyciskami od razu dla pierwszego miejsca (audyt 29.11:
+        // przyciski dopiero po kliknieciu, a w panelu puste miejsce).
+        if (doubtIndex < 0 && ! doubts.empty()) { doubtIndex = 0; doubtListened = false; }
         updateDoubtUi();
+    }
+    /** Zaznaczenie wokol biezacego miejsca, gdy nic nie jest zaznaczone. */
+    void ensureDoubtSelection()
+    {
+        if (hasSelection() || doubtIndex < 0 || doubtIndex >= (int) doubts.size()) return;
+        const auto& d = doubts[(size_t) doubtIndex];
+        cutFrom = juce::jmax (0.0, d.from - 0.2);
+        cutTo = juce::jmin (review.seconds(), juce::jmax (d.to + 0.2, cutFrom + 0.8));
+        updateSelection();
     }
 
     void updateDoubtUi()
     {
         const int n = (int) doubts.size();
-        doubtsButton.setButtonText (doubtIndex >= 0 ? PL ("Następne podejrzane miejsce (") + juce::String (doubtIndex + 1) + "/" + juce::String (n) + ")"
+        doubtsButton.setButtonText (doubtIndex >= 0 && doubtListened ? PL ("Następne podejrzane miejsce (") + juce::String (doubtIndex + 1) + "/" + juce::String (n) + ")"
                                                     : PL ("Posłuchaj podejrzanych miejsc (") + juce::String (n) + ")");
         zs::Look::setKey (doubtsButton, "N");
         doubtFixButton.setButtonText (PL ("Nagraj poprawkę"));
@@ -2350,7 +2406,7 @@ private:
     void openDoubt (int i)
     {
         if (i < 0 || i >= (int) doubts.size() || ! canEdit()) return;
-        doubtIndex = i; hoverDoubt = i;
+        doubtIndex = i; hoverDoubt = i; doubtListened = true;
         const auto& d = doubts[(size_t) i];
         cutFrom = juce::jmax (0.0, d.from - 0.2);
         cutTo = juce::jmin (review.seconds(), juce::jmax (d.to + 0.2, cutFrom + 0.8));
@@ -2362,6 +2418,7 @@ private:
     void nextDoubt()
     {
         if (doubts.empty() || ! finalMode) return;
+        if (doubtIndex >= 0 && ! doubtListened) { openDoubt (doubtIndex); return; }   // biezace, jeszcze nie sluchane
         int i = doubtIndex + 1;
         if (doubtIndex < 0)
         {
@@ -2630,17 +2687,12 @@ private:
             repaint();return;
         }
 
-        auto target = file.getParentDirectory()
-                          .getChildFile (file.getFileNameWithoutExtension() + "__miks.wav");
-
-        // Nie nadpisujemy tez wlasnych starszych miksow bez pytania — kolejne
-        // podejscie dostaje numer.
-        int n = 2;
-
-        while (target.existsAsFile())
-            target = file.getParentDirectory()
-                         .getChildFile (file.getFileNameWithoutExtension()
-                                        + "__miks-" + juce::String (n++) + ".wav");
+        // Gotowy odcinek nazywa sie jak odcinek, w podfolderze "Gotowe odcinki"
+        // (FinishedFiles.h). Nie nadpisujemy starszych plikow bez pytania —
+        // kolejne podejscie dostaje numer "(2)".
+        const auto doneDir = zs::gotowe::folderFor (file);
+        doneDir.createDirectory();
+        const auto target = zs::gotowe::freeTarget (doneDir, zs::gotowe::safeName (zs::gotowe::titleFromRecording (file)));
 
         // Bez kopii miksu (godzina = 0,7 GB), z kontrola kazdego kroku zapisu i
         // podmiana pliku dopiero po poprawnym zamknieciu (Wav.h, audyt 14.10).
@@ -2690,7 +2742,8 @@ private:
                 note  = PL ("Zapisane: ") + target.getFileName()
                       + (savedMp3 != juce::File() ? PL (" i ") + savedMp3.getFileName() : juce::String());
                 player.pause();
-                savedPath.setText (saved.getFileName() + PL ("\nFolder: ") + saved.getParentDirectory().getFileName(), false);
+                zs::gotowe::remember (file, { saved, savedMp3 });   // ekran startowy: "gotowy plik"
+                copyPathButton.setButtonText (PL ("Kopiuj ścieżkę"));
                 juce::String pathTip = saved.getFullPathName();
                 if (savedMp3 != juce::File()) pathTip << "\n" << savedMp3.getFullPathName();
                 else pathTip << "\n" << PL ("MP3 nie powstał: ") << mp3Problem;
@@ -3286,7 +3339,7 @@ private:
     {
         if (job != nullptr || ! saved.existsAsFile()) return;
         auto out = std::make_shared<mix::VoiceProfile>();
-        const auto label = (saved.getFileNameWithoutExtension().upToFirstOccurrenceOf ("__", false, false)
+        const auto label = (zs::gotowe::titleFromRecording (file)
                             + ", " + juce::Time::getCurrentTime().formatted ("%d.%m.%Y")).toStdString();
         runJob (PL ("Zapamiętuję brzmienie…"), 0,
             [this, out, label] { *out = mix::VoiceProfile::measure (review.mixedAudio(), review.sampleRate()); out->label = label; },
@@ -3314,7 +3367,8 @@ private:
     double trimHead = 0.0, trimTail = 0.0;      ///< przycieta cisza (s)
     int cutsDone = 0; double cutSecDone = 0.0;  ///< "Wycieto N fragmentow, razem X s"
     std::vector<zs::doubt::Spot> doubts;        ///< znaczniki watpliwosci na fali
-    int doubtIndex = -1, hoverDoubt = -1;       ///< biezace (karta po prawej) i pod mysza
+    int doubtIndex = -1, hoverDoubt = -1;
+    bool doubtListened = false;                 ///< biezace miejsce juz otwarte (odsluch), a nie tylko pokazane       ///< biezace (karta po prawej) i pod mysza
     std::vector<double> keptDoubts;             ///< "Zostaw": poczatki miejsc, ktorych juz nie pokazujemy
     std::vector<zs::doubt::LampMark> lampMarks; ///< zmiany lampki w trakcie nagrania (.lampka.txt)
     juce::Rectangle<int> doubtSummaryArea, doubtCard, doubtTextArea, legendArea;
@@ -3329,6 +3383,7 @@ private:
     int rawBedVersion = -1; float rawBedDb = 0.0f; bool rawBedDuck = false;   ///< z czego zlozono rawBedMono
 
     juce::TextButton folderButton;
+    juce::TextButton copyPathButton;          ///< "Kopiuj ścieżkę" (ekran Gotowe)
     juce::uint32 busySinceMs = 0;   ///< kiedy zaczelo sie sluchanie/miks; 0 = nic nie trwa
 
     // Praca w tle poza miksem (audyt 14.10): wczytanie, ciecie, poprawki po R,

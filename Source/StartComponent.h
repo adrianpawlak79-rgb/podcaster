@@ -26,6 +26,7 @@
 #include "TourOverlay.h"
 #include "StepBar.h"
 #include "Version.h"
+#include "FinishedFiles.h"
 
 class StartComponent : public juce::Component
 {
@@ -109,7 +110,7 @@ public:
                 it.when = f.getLastModificationTime();
                 if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) })
                     if (r->sampleRate > 0) it.seconds = (double) r->lengthInSamples / r->sampleRate;
-                it.mixed = f.getSiblingFile (f.getFileNameWithoutExtension() + "__miks.wav").existsAsFile();
+                it.mixed = zs::gotowe::hasMix (f);
                 recent.push_back (it);
             }
         }
