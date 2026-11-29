@@ -52,18 +52,20 @@ namespace help
               "Naciśnij Nagraj albo spację i czytaj tekst z promptera. Zielona lampka mówi, że jest dobrze. "
               "Pomyłka? Naciśnij R albo „Powtórz wers” i przeczytaj wers jeszcze raz — nagranie leci dalej. "
               "Pauza to spacja; kliknij wers albo falę i wybierz „Nagraj od linii”. Koniec: „Zakończ nagranie” albo Esc — "
-              "program od razu przejdzie do Miksu, a ciszę dłuższą niż 1,5 s na początku i końcu wytnie sam (można to cofnąć)." },
+              "program od razu przejdzie do „Posłuchaj i popraw”, a ciszę dłuższą niż 1,5 s na początku i końcu wytnie sam (można to cofnąć)." },
+            { "Posłuchaj i popraw",
+              "Słuchasz nagrania jeszcze przed miksem. Kliknij falę, żeby posłuchać od tego miejsca; przeciągnij, żeby zaznaczyć fragment "
+              "(krawędzie poprawisz niebieskimi uchwytami), i kliknij „Wytnij” (z podkładem „Wycisz”) albo „Nagraj poprawkę”. „Cofnij” przywraca. "
+              "Przy poprawce program pokaże prompter i falę z czerwoną linią — kliknij wers albo falę, żeby ją przesunąć (nie dalej niż koniec zaznaczenia), "
+              "„Odtwórz”, żeby posłuchać, i „Nagraj poprawkę”. Pomarańczowe znaczniki na fali to miejsca, gdzie program ma wątpliwości, "
+              "czerwone — prawie pewny problem (przester); „Posłuchaj podejrzanych miejsc” przejdzie po nich po kolei. Gotowe? „Dalej: miks →”. "
+              "Uwaga: poprawka jednego zdania to „Nagraj poprawkę” tutaj — „Nagraj od linii” w kroku Nagranie wycina wszystko od tej linii do końca, "
+              "więc po skończonym nagraniu program zapyta, o co chodzi." },
             { "Miks",
               "Program sam wyrównuje głośność i poprawia brzmienie głosu — najpierw na 15-sekundowej próbce. Wybierz jedno z trzech brzmień "
-              "i przełączaj „przed” i „po” (klawisz Tab), żeby usłyszeć różnicę. "
-              "Gdy brzmi dobrze, kliknij „Akceptuję — miksuj całość”. Szczegóły są w „Zaawansowane ustawienia” — zwykle nie trzeba ich ruszać." },
-            { "Posłuchaj całości",
-              "Słuchasz gotowego odcinka — tak, jak usłyszy go słuchacz. Kliknij falę, żeby posłuchać od tego miejsca; przeciągnij, żeby zaznaczyć fragment "
-              "(krawędzie poprawisz niebieskimi uchwytami), i kliknij „Wytnij” (z podkładem „Wycisz”) albo „Nagraj poprawkę”. „Cofnij” przywraca. "
-              "Pomarańczowe znaczniki na fali to miejsca, gdzie program ma wątpliwości, czerwone — prawie pewny problem (przester); "
-              "„Posłuchaj podejrzanych miejsc” przejdzie po nich po kolei. Na końcu „Zapisz odcinek” — WAV i MP3 trafią do folderu nagrań, "
-              "a oryginał zostaje w „surowe (oryginały)”. Uwaga: poprawka jednego zdania to „Nagraj poprawkę” tutaj — "
-              "„Nagraj od linii” w kroku Nagranie wycina wszystko od tej linii do końca, więc po skończonym nagraniu program zapyta, o co chodzi." } };
+              "i przełączaj „przed” i „po” (klawisz Tab), żeby usłyszeć różnicę. Gdy brzmi dobrze, kliknij „Akceptuję — miksuj całość”: "
+              "program zmiksuje cały odcinek i zapisze WAV i MP3 w folderze nagrań, a oryginał zostanie w „surowe (oryginały)”. "
+              "Chcesz jeszcze coś wyciąć? „← Wróć do odsłuchu” — miks policzy się potem od nowa. Szczegóły są w „Zaawansowane ustawienia”." } };
         return s;
     }
 
@@ -75,22 +77,22 @@ namespace help
             { nullptr, "NAGRANIE" },
             { "Spacja",          "Zacznij nagrywać; w trakcie — pauza i wznowienie" },
             { "R",               "Powtórz wers: tekst wraca na początek wersu, nagranie leci dalej" },
-            { "Esc",             "Zakończ nagranie i przejdź do Miksu (przed nagraniem: wyjście z promptera)" },
+            { "Esc",             "Zakończ nagranie i przejdź do „Posłuchaj i popraw” (przed nagraniem: wyjście z promptera)" },
             { "↑ ↓ ← →   Home",  "Przewiń tekst w prompterze; Home — na początek" },
             { "+  /  −",         "Większy i mniejszy tekst w prompterze" },
             { "L",               "Lustro — odbicie tekstu do szybki promptera" },
-            { nullptr, "MIKS" },
-            { "Tab",             "Przełącz „przed” i „po” miksie" },
-            { "Spacja",          "Odtwórz i zatrzymaj" },
-            { "Enter  Backspace","Na liście powtórek po R (po awarii): zaznacz do wycięcia / zostaw" },
-            { "Esc",             "Wróć do nagrania (program zapyta: poprawić fragment czy nagrać od nowa)" },
-            { nullptr, "POSŁUCHAJ CAŁOŚCI" },
+            { nullptr, "POSŁUCHAJ I POPRAW" },
             { "Spacja",          "Odtwórz i zatrzymaj" },
             { "← →   Home",      "Przewiń o 2 sekundy; Home — na początek" },
             { "+  −  0",         "Przybliż falę, oddal ją, pokaż całość" },
             { "N",               "Następne podejrzane miejsce" },
             { "Delete",          "Wytnij (z podkładem: wycisz) zaznaczony fragment" },
-            { "Esc",             "Usuń zaznaczenie; bez zaznaczenia — wróć do miksu" } };
+            { "Enter  Backspace","Na liście powtórek po R (po awarii): zaznacz do wycięcia / zostaw" },
+            { "Esc",             "Usuń zaznaczenie; bez zaznaczenia — wróć do nagrania (program zapyta: poprawić fragment czy nagrać od nowa)" },
+            { nullptr, "MIKS" },
+            { "Tab",             "Przełącz „przed” i „po” miksie" },
+            { "Spacja",          "Odtwórz i zatrzymaj" },
+            { "Esc",             "Wróć do „Posłuchaj i popraw”" } };
         return r;
     }
 

@@ -103,6 +103,8 @@ countries: pl
             if(mode=="replace") preview.previewReplacementSelection(fixture);
             if(mode=="replace-after") preview.previewReplacementAfter(fixture);
             if(mode=="replace-recording") preview.previewReplacementRecording();
+            if(mode=="poprawka-linia") preview.previewReplacementRecording(true);
+
             if(mode=="done") preview.previewReview(fixture,false,true);
             if(mode=="posluchaj") preview.previewReview(fixture,true);
             if(mode=="posluchaj-zaznaczenie") preview.previewReplacementSelection(fixture);

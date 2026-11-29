@@ -90,7 +90,7 @@ public:
         addAndMakeVisible (steps);
         addAndMakeVisible (flow);
         flow.setSteps ({ PL("Ekran startowy"), PL("Przygotowanie"), PL("Nagranie"),
-                         PL("Miks"), PL("Posłuchaj całości") });
+                         PL("Posłuchaj i popraw"), PL("Miks") });
         flow.setTileMode();
         flow.setCurrent (1);
 

@@ -147,12 +147,24 @@ public:
     juce::String sourceTextUtf8() const { return juce::String::fromUTF8 (script.source().c_str()); }
     bool isReplacement() const noexcept { return replacementMode; }
     const std::vector<tw::LineMark>& replacementMarks() const noexcept { return lineLog.marks(); }
-    void configureReplacement (std::vector<float> audio, double rate, double from, double to, int firstWord)
+    /** Poprawka fragmentu: przed startem jak pauza w zwyklym nagraniu (wlasciciel
+        29.11) — czerwona linia w proponowanym miejscu, klik w wers albo fale
+        ja przesuwa (nie dalej niz koniec zaznaczenia, wczesniej wolno),
+        "Odtworz" gra od chwili przed linia, start dopiero "Nagraj poprawke".
+        marks: wersy nagrania (.wersy.txt) — gdzie zaczyna sie kliknięty wers. */
+    void configureReplacement (std::vector<float> audio, double rate, double from, double to, int firstWord,
+                               std::vector<tw::LineMark> marks = {})
     {
         replacementMode = true; replacementAudio = std::move (audio); replacementRate = rate;
         replacementFrom = from; replacementTo = to; replacementFirstWord = juce::jmax (0, firstWord);
+        replacementLineMarks = std::move (marks);
         pz = {}; pz.on = true; pz.selected = true; pz.cutSec = from; pz.atSec = to;
         pz.history = replacementAudio; pz.historyStart = 0.0; pz.rate = rate; pz.viewEnd = to;
+        pz.cuts = tw::PauseCut::silences (pz.history, pz.rate, 0.0);
+        // dalej niz wers, w ktorym konczy sie zaznaczenie, wybrac nie mozna
+        for (const auto& m : replacementLineMarks) if (m.sec <= to - 0.05) pz.pausedWord = juce::jmax (pz.pausedWord, m.firstWord);
+        replacementViewFrom = juce::jmax (0.0, from - pauseViewSec * 0.6);
+        replacementViewTo = juce::jmin ((double) replacementAudio.size() / juce::jmax (1.0, rate), to + pauseViewSec * 0.4);
         if (! spans.empty() && ! lines.empty())
         {
             shownLine = lineOfWord (replacementFirstWord);
@@ -160,14 +172,27 @@ public:
             follower.jumpToWord (word); words.jumpTo (word, 0.0);
             scrollNow = scrollTarget = (float) shownLine;
         }
-        refreshControls(); repaint();
+        refreshControls(); updateTransport(); repaint();
         tRecord.setButtonText (PL ("Nagraj poprawkę"));
-        tRecord.setTooltip (PL ("Nagraj poprawkę zaznaczonego fragmentu"));
+        tRecord.setTooltip (PL ("Nagraj poprawkę: od czerwonej linii do końca zaznaczenia (rozbieg i odliczanie)"));
+
         layoutTransport();      // dluzszy napis — szerszy przycisk
     }
+    /** Gdzie zaczyna sie poprawka (czerwona linia) — MainComponent czyta to przy starcie. */
+    double replacementStart() const noexcept { return replacementFrom; }
+    /** --preview-ui poprawka-linia: linia przesunieta wczesniej, jak po kliknieciu fali. */
+    void previewReplacementLine (double t)
+    {
+        if (! replacementMode) return;
+        pz.cutSec = replacementFrom = juce::jlimit (0.0, replacementTo - 0.3, t);
+        replacementViewFrom = juce::jmin (replacementViewFrom, juce::jmax (0.0, replacementFrom - 5.0));
+        refreshControls(); repaint();
+    }
+    /** Przed startem poprawki: czy wolno jeszcze przesuwac linie. */
+    bool replacementPicking() const noexcept { return replacementMode && pz.on && countdownStart < 0.0 && ! recorder.isRecording(); }
     void clearReplacement()
     {
-        replacementMode = false; replacementAudio.clear(); pz = {}; countdownStart = -1.0;
+        replacementMode = false; replacementAudio.clear(); replacementLineMarks.clear(); pz = {}; countdownStart = -1.0;
         recorder.playPreRoll ({}); refreshControls(); repaint();
     }
     void startReplacementPreRoll()
@@ -180,7 +205,8 @@ public:
         recorder.playPreRoll (std::move (audio));
         countdownStart = juce::Time::getMillisecondCounterHiRes();
         countdownTotal = countdown.totalFor ((double) count / juce::jmax (1.0, replacementRate));
-        preRoll = {}; repaint();
+        preRoll = {}; updateTransport(); repaint();
+
     }
     bool replacementCountdownElapsed() const
     { return countdownStart >= 0.0 && (juce::Time::getMillisecondCounterHiRes() - countdownStart) / 1000.0 >= countdownTotal; }
@@ -356,6 +382,21 @@ public:
     void selectLine (int line, bool preview = true)
     {
         if (! pz.on || pz.resuming || line < 0 || line >= (int) lines.size()) return;
+        if (replacementMode)
+        {
+            if (! replacementPicking()) return;
+            if (pz.pausedWord >= 0 && lines[(size_t) line].firstWord > pz.pausedWord) { pz.ahead = true; repaint(); return; }
+            // poczatek wersu z .wersy.txt, linia w ciszy tuz przed nim
+            double est = -1.0;
+            for (const auto& m : replacementLineMarks)
+                if (m.firstWord == lines[(size_t) line].firstWord && m.sec < pz.atSec) est = m.sec;
+            if (est < 0.0) { repaint(); return; }      // tego wersu nie ma w zapisie nagrania
+            double cut = -1.0;
+            for (auto c : pz.cuts) if (c >= est - tw::PauseCut::nearSec && c <= est + 0.1) cut = c;
+            if (cut < 0.0) cut = tw::PauseCut::quietest (pz.history, pz.rate, 0.0, est - tw::PauseCut::nearSec, est + 0.1);
+            setSelection (cut >= 0.0 ? cut : est, line, preview);
+            return;
+        }
         // dalej niz wers z chwili pauzy nie ma czego nagrywac od nowa (porownanie
         // po slowie: po pierwszym wyborze shownLine stoi juz na wybranym wersie)
         // (przeklikanie 25.10: klik w taki wers nic nie robil i wygladal na blad — mowimy dlaczego)
@@ -374,9 +415,18 @@ public:
     void selectTime (double t)
     {
         if (! pz.on || pz.resuming || (lines.empty() && ! noText())) return;
+        if (replacementMode && ! replacementPicking()) return;
         const double best = tw::PauseCut::nearest (t, pz.cuts, pz.atSec, pz.history, pz.rate, pz.historyStart);
         if (noText()) { setSelection (best, -1, true); return; }
         int line = shownLine;
+        if (replacementMode)
+        {
+            // wers, ktory czlowiek czytal w tym miejscu nagrania
+            int word = -1;
+            for (const auto& m : replacementLineMarks) if (m.sec <= best + 0.3) word = m.firstWord;
+            if (word >= 0 && ! spans.empty()) line = tw::lineOfWord (spans, word);
+        }
+        else
         for (const auto& h : heardWords)
             if (h.sec - tw::Punch().heardLagSec >= best - 0.05) { line = tw::lineOfWord (spans, h.word); break; }
         setSelection (best, juce::jlimit (0, juce::jmax (0, (int) lines.size() - 1), line), true);
@@ -384,6 +434,15 @@ public:
 
     void setSelection (double cut, int line, bool preview)
     {
+        if (replacementMode)
+        {
+            // poprawka: linia najpozniej chwile przed koncem zaznaczenia
+            if (cut > pz.atSec - 0.3) { pz.ahead = true; repaint(); return; }
+            cut = juce::jmax (0.0, cut);
+            replacementFrom = cut;
+            if (line >= 0 && line < (int) lines.size()) replacementFirstWord = lines[(size_t) line].firstWord;
+            if (cut < replacementViewFrom + 1.0) replacementViewFrom = juce::jmax (0.0, cut - 5.0);
+        }
         // bez tekstu (Adrian 25.10): linia tylko na fali, bez wersu
         if (noText())
         {
@@ -418,7 +477,7 @@ public:
     /** Odtworz na pauzie: od linii (3 s przed nia) albo kilka sekund przed pauza. */
     void togglePlay()
     {
-        if (! pz.on || pz.resuming) return;
+        if (! pz.on || pz.resuming || (replacementMode && ! replacementPicking())) return;
         if (pz.playStartMs >= 0.0) { recorder.playPreRoll ({}); pz.playStartMs = -1.0; updateTransport(); return; }
         // ze wskazana linia: tylko to, co zostanie przed nia (3 s), jak mowi opis;
         // dawniej gralo dalej przez pomylke az do pauzy (przeklikanie 25.10)
@@ -615,11 +674,12 @@ public:
         const bool rec = recorder.isRecording();
         const bool resumeFromLine = pz.on && pz.selected && ! pz.resuming;
         tRecord.setButtonText (replacementMode ? PL ("Nagraj poprawkę") : (resumeFromLine ? PL ("Nagraj od linii") : PL ("Nagraj")));
-        tRecord.setTooltip (replacementMode ? PL ("Nagraj poprawkę zaznaczonego fragmentu") : (resumeFromLine
+        tRecord.setTooltip (replacementMode ? PL ("Nagraj poprawkę: od czerwonej linii do końca zaznaczenia (rozbieg i odliczanie)") : (resumeFromLine
             ? PL ("Wznowisz od czerwonej linii. Poprzednia wersja zostanie w folderze „surowe” (oryginały). Kliknij falę, aby zmienić miejsce.")
             : PL ("Nagraj (spacja)")));
         stripTip.setTooltip (pz.on
-            ? pz.selected
+            ? replacementMode ? PL ("Poprawka: czerwona linia to początek nagrania poprawki, żółta kreska — koniec zaznaczenia. Kliknij wers albo falę, żeby przesunąć linię (wcześniej wolno, za żółtą nie).")
+            : pz.selected
                 ? PL ("PAUZA. Czerwona linia wyznacza miejsce, od którego wznowisz nagranie. Kliknij falę lub wers, aby wybrać inne miejsce; poprzednia wersja zostanie w folderze „surowe” (oryginały).")
                 : PL ("PAUZA. Kliknij wers albo miejsce na fali, aby wskazać początek wznowienia. Kółkiem myszy przewiniesz nagranie.")
             : juce::String());
@@ -630,7 +690,7 @@ public:
         const bool pauseAction = rec && ! pz.on;
         tRecord.setVisible (! pauseAction);
         tPause.setVisible (pauseAction);
-        tPlay.setEnabled (pz.on && ! pz.resuming);
+        tPlay.setEnabled (pz.on && ! pz.resuming && ! (replacementMode && ! replacementPicking()));
         tPlay.setButtonText (pz.playStartMs >= 0.0 ? PL ("Stop") : PL ("Odtwórz"));
         zs::Look::setIcon (tPlay, pz.playStartMs >= 0.0 ? zs::Look::Icon::Stop : zs::Look::Icon::Play);
         tEnd.setEnabled (rec);
@@ -711,8 +771,9 @@ public:
         const auto L = stripLayout (stripCard());
         if (L.wave.expanded (0.0f, 8.0f).contains (e.position) || L.labels.contains (e.position))
         {
-            const double t0 = pz.viewEnd - pauseViewSec;
-            selectTime (t0 + (e.position.x - L.wave.getX()) / L.wave.getWidth() * pauseViewSec);
+            const double t0 = replacementMode ? replacementViewFrom : pz.viewEnd - pauseViewSec;
+            const double len = replacementMode ? replacementViewTo - replacementViewFrom : pauseViewSec;
+            selectTime (t0 + (e.position.x - L.wave.getX()) / L.wave.getWidth() * len);
             return;
         }
         if (textCard().contains (e.getPosition()))
@@ -759,7 +820,7 @@ public:
             repaint();
             return;
         }
-        if (! stripCard().contains (e.getPosition())) return;
+        if (! stripCard().contains (e.getPosition()) || replacementMode) return;
         pz.viewEnd = juce::jlimit (juce::jmin (pz.atSec, pz.historyStart + pauseViewSec), pz.atSec,
                                    pz.viewEnd - (double) (w.deltaY + w.deltaX) * 6.0);
         repaint();
@@ -785,11 +846,16 @@ public:
         minuty, przewijane kolkiem, z czerwona linia "stad nagrasz od nowa". */
     void drawAim (juce::Graphics& g, juce::Rectangle<int> area)
     {
+        if (replacementMode && pz.on)
+        {
+            // przed startem poprawki: jak pauza — czerwona linia "stad nagrasz",
+            // zolta kreska na koncu zaznaczenia, na czerwono to, co zostanie zastapione
+            drawStrip (g, area, replacementAudio, 0.0, replacementRate, replacementViewFrom, replacementViewTo, true);
+            return;
+        }
         if (replacementMode)
         {
-            const double fromView = juce::jmax (0.0, replacementFrom - pauseViewSec * 0.6);
-            const double toView = juce::jmin ((double) replacementAudio.size() / replacementRate,
-                                               replacementTo + pauseViewSec * 0.4);
+            const double fromView = replacementViewFrom, toView = replacementViewTo;
             drawStrip (g, area, replacementAudio, 0.0, replacementRate, fromView, toView, false);
             const auto wave = stripLayout (area).wave;
             const auto xAt = [&] (double t) { return wave.getX() + (float) ((t - fromView) / juce::jmax (0.001, toView - fromView)) * wave.getWidth(); };
@@ -1054,7 +1120,7 @@ public:
                 g.setColour (Ink::red());
                 g.fillRect (juce::Rectangle<float> (x - 1.5f, wave.getY() - 2.0f, 3.0f, wave.getHeight() + 4.0f));
                 const juce::Font f (zs::type::small, juce::Font::bold);
-                const auto label = PL ("stąd wznowisz");
+                const auto label = replacementMode ? PL ("stąd nagrasz") : PL ("stąd wznowisz");
                 const float lw = (float) f.getStringWidth (label);
                 // przy prawym brzegu podpis po lewej stronie linii — inaczej wychodzil poza karte
                 const bool left = x + 6.0f + lw > wave.getRight();
@@ -1112,7 +1178,7 @@ public:
         // stan i podpowiedz: zawsze widac, czy sie nagrywa
         g.setFont (juce::Font (zs::type::small));
         juce::String text;
-        if (! recorder.isRecording() && ! previewLive)
+        if (! recorder.isRecording() && ! previewLive && ! (paused && replacementMode))
         {
             g.setColour (Ink::textDim());
             text = PL ("Tu zobaczysz falę nagrania  ·  Nagraj albo spacja — zacznij");
@@ -1127,9 +1193,16 @@ public:
             const auto area = hint.withTrimmedLeft (14.0f).toNearestInt();
             const auto pick = [&] (const juce::String& full, const juce::String& brief)
             { return juce::Font (zs::type::small).getStringWidth (full) <= area.getWidth() ? full : brief; };
+            if (replacementMode)
+                text = pz.ahead ? pick (PL ("POPRAWKA  ·  linia nie może stać za końcem zaznaczenia (żółta kreska) — kliknij wcześniej"),
+                                        PL ("POPRAWKA  ·  kliknij przed żółtą kreską"))
+                     : countdownStart >= 0.0 ? PL ("POPRAWKA  ·  za chwilę nagrywanie od czerwonej linii")
+                     : pick (PL ("POPRAWKA  ·  nagrasz od czerwonej linii do żółtej  ·  kliknij wers albo falę, żeby przesunąć linię"),
+                             PL ("POPRAWKA  ·  kliknij wers albo falę, żeby przesunąć linię"));
+            else
             text = pz.ahead    ? pick (PL ("PAUZA  ·  tego wersu jeszcze nie czytałeś — kliknij ten, przy którym jesteś, albo wcześniejszy"),
                                        PL ("PAUZA  ·  ten wers jeszcze przed Tobą — kliknij wcześniejszy"))
-                 : pz.tooOld   ? pick (PL ("PAUZA  ·  ten wers jest dalej niż 5 minut wstecz — tak daleko nie wznowisz; nagraj poprawkę w „Posłuchaj całości”"),
+                 : pz.tooOld   ? pick (PL ("PAUZA  ·  ten wers jest dalej niż 5 minut wstecz — tak daleko nie wznowisz; nagraj poprawkę w „Posłuchaj i popraw”"),
                                        PL ("PAUZA  ·  za daleko wstecz — nagraj poprawkę po nagraniu"))
                  : pz.resuming ? PL ("PAUZA  ·  za chwilę nagrywanie od czerwonej linii")
                  : pz.selected ? PL ("PAUZA  ·  Wznowisz od czerwonej linii")
@@ -1711,7 +1784,7 @@ private:
         g.drawRoundedRectangle (box.reduced (1.0f), 10.0f, 1.5f);
         g.setColour (Ink::textNow());
         g.setFont (juce::Font (zs::type::small + 1.0f));
-        g.drawFittedText (PL ("Bez rozpoznawania mowy R tylko cofa tekst. Pomyłkę wytniesz po nagraniu, w „Posłuchaj całości”."),
+        g.drawFittedText (PL ("Bez rozpoznawania mowy R tylko cofa tekst. Pomyłkę wytniesz po nagraniu, w „Posłuchaj i popraw”."),
                           box.reduced (14.0f, 6.0f).toNearestInt(), juce::Justification::centred, 2);
     }
 
@@ -1847,7 +1920,8 @@ private:
                         t.removeFromTop (t.getHeight() / 2), juce::Justification::bottomLeft);
             g.setColour (Ink::textNext());
             g.setFont (juce::Font (zs::type::small));
-            g.drawText (replacementMode ? PL ("Zaznaczone miejsce jest na czerwono. Najpierw usłyszysz rozbieg, potem nagrywasz poprawkę.")
+            g.drawText (replacementMode ? PL ("Kliknij falę, żeby przesunąć czerwoną linię. „Odtwórz” — posłuchaj; „Nagraj poprawkę” — rozbieg i nagranie.")
+
                                         : PL ("Pomyłka? Pauza (spacja), kliknij falę tam, skąd chcesz wznowić, i Nagraj od linii."),
                         t, juce::Justification::topLeft);
             return;
@@ -2063,6 +2137,8 @@ private:
     std::vector<float> replacementAudio;
     double replacementRate = 48000.0, replacementFrom = 0.0, replacementTo = 0.0;
     int replacementFirstWord = 0;
+    std::vector<tw::LineMark> replacementLineMarks;   ///< wersy poprawianego nagrania (.wersy.txt)
+    double replacementViewFrom = 0.0, replacementViewTo = 0.0;   ///< widok fali przed startem poprawki
     std::string journalText;             ///< ostatnio zapisany dziennik (TakeJournal.h)
     juce::uint32 journalAtMs = 0;
     std::vector<tw::Event> liveEvents;                 ///< zdarzenia lampki tego nagrania

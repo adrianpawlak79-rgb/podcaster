@@ -45,21 +45,23 @@ enum class Step : int
     Pause,          ///< "Zrob pauze (spacja)"
     LineResume,     ///< "Kliknij wers i Nagraj od linii"
     Repeat,         ///< "Powtorz wers (R)" — opcjonalny
-    EndRecording,   ///< "Zakoncz nagranie" (od razu Miks)
+    EndRecording,   ///< "Zakoncz nagranie" (od razu "Posluchaj i popraw")
+    Listen,         ///< Posluchaj i popraw (przed miksem): "Kliknij fale, zeby posluchac"
+    Cut,            ///< "Przeciagnij po fali i wytnij fragment"
+    ToMix,          ///< "Dalej: miks →"
     AbSwitch,       ///< miks: "Przelacz Przed/Po"
     Style,          ///< "Wybierz brzmienie"
-    ToMix,          ///< "Akceptuje — miksuj calosc" (klucz "do-miksu" zostaje)
-    Listen,         ///< Posluchaj calosci: "Kliknij fale, zeby posluchac"
-    Cut,            ///< "Przeciagnij po fali i wytnij fragment"
-    Save,           ///< "Zapisz odcinek"
+    Accept,         ///< "Akceptuje — miksuj calosc" (klucz "do-miksu" zostaje)
+    Save,           ///< miks calosci i zapis WAV + MP3 (sam, po akceptacji)
     Done,           ///< Gotowe: "Tu jest Twoj plik"
     Finish,         ///< zakonczenie
     Count
 };
 
 /** Ekran programu w oczach samouczka (kolejnosc = kolejnosc w programie). */
-/** Final = "Posluchaj calosci" (gotowy miks, ciecia, zapis); Done = podsumowanie po zapisie. */
-enum class Screen : int { Other, Start, Wizard, Preparation, Recording, Mix, Final, Done };
+/** Final = "Posluchaj i popraw" (surowe nagranie, ciecia, poprawki — PRZED miksem,
+    wlasciciel 29.11); Mix = miks i zapis; Done = podsumowanie po zapisie. */
+enum class Screen : int { Other, Start, Wizard, Preparation, Recording, Final, Mix, Done };
 
 /** Stan programu w chwili zegara. Liczniki tylko rosna (od uruchomienia ekranu). */
 struct Observation
@@ -69,6 +71,7 @@ struct Observation
     int pauses = 0, lineResumes = 0, repeats = 0;          // prompter
     int recordings = 0;                                     // ile razy ruszylo nagrywanie
     int listens = 0, cuts = 0, abToggles = 0, styles = 0;   // ocena
+    int accepts = 0;                                        // "Akceptuje — miksuj calosc" / "Zapisz odcinek" w Miksie
 };
 
 inline int stepCount() { return (int) Step::Count; }
@@ -77,8 +80,8 @@ inline int stepCount() { return (int) Step::Count; }
 inline const char* keyOf (Step s)
 {
     static const char* k[] = { "powitanie", "sprzet", "przygotowanie", "nagraj", "pauza", "od-linii",
-                               "powtorz", "zakoncz", "przed-po", "brzmienie", "do-miksu",
-                               "posluchaj", "wytnij", "zapisz", "gotowe", "koniec" };
+                               "powtorz", "zakoncz", "posluchaj", "wytnij", "dalej-miks",
+                               "przed-po", "brzmienie", "do-miksu", "zapisz", "gotowe", "koniec" };
     const int i = (int) s;
     return i >= 0 && i < stepCount() ? k[i] : "";
 }
@@ -98,8 +101,8 @@ inline Screen screenOf (Step s)
     {
         case Step::Welcome: case Step::Hardware: case Step::Prepare: return Screen::Preparation;
         case Step::Record: case Step::Pause: case Step::LineResume: case Step::Repeat: case Step::EndRecording: return Screen::Recording;
-        case Step::AbSwitch: case Step::Style: case Step::ToMix: return Screen::Mix;
-        case Step::Listen: case Step::Cut: case Step::Save: return Screen::Final;
+        case Step::Listen: case Step::Cut: case Step::ToMix: return Screen::Final;
+        case Step::AbSwitch: case Step::Style: case Step::Accept: case Step::Save: return Screen::Mix;
         case Step::Done: case Step::Finish: case Step::Count: return Screen::Done;
     }
     return Screen::Other;
@@ -113,17 +116,16 @@ inline bool isOptional (Step s) { return s == Step::Repeat || s == Step::Hardwar
 
 /** Skad wznowic po zamknieciu programu. Nagranie w trakcie nie przetrwa
     zamkniecia, wiec kroki nagrania wracaja do "Przejdz do nagrania". Plik
-    proby otwiera sie znowu w Miksie (miks liczy sie od nowa), wiec kroki
-    Miksu wracaja na swoje miejsce, a kroki "Posluchaj calosci" do
-    "Akceptuje — miksuj calosc". */
+    proby otwiera sie znowu w "Posluchaj i popraw", wiec jego kroki wracaja
+    na swoje miejsce, a kroki Miksu (miks liczy sie od nowa) do "Dalej: miks". */
 inline Step resumePoint (Step saved, bool haveRecording)
 {
     switch (screenOf (saved))
     {
         case Screen::Preparation: return saved == Step::Hardware ? Step::Hardware : saved == Step::Welcome ? Step::Welcome : Step::Prepare;
         case Screen::Recording:   return Step::Prepare;
-        case Screen::Mix:         return haveRecording ? saved : Step::Prepare;
-        case Screen::Final:       return haveRecording ? Step::ToMix : Step::Prepare;
+        case Screen::Final:       return haveRecording ? saved : Step::Prepare;
+        case Screen::Mix:         return haveRecording ? Step::ToMix : Step::Prepare;
         case Screen::Done:        return haveRecording ? (saved == Step::Finish ? Step::Finish : Step::Done) : Step::Finish;
         default: break;
     }
@@ -222,8 +224,8 @@ private:
         switch (s)
         {
             case Screen::Recording: return Step::Record;
-            case Screen::Mix:       return Step::AbSwitch;
             case Screen::Final:     return Step::Listen;
+            case Screen::Mix:       return Step::AbSwitch;
             case Screen::Done:      return Step::Done;
             default: break;
         }
@@ -247,13 +249,15 @@ private:
             case Step::Pause:        return o.pauses > base.pauses;
             case Step::LineResume:   return o.lineResumes > base.lineResumes;
             case Step::Repeat:       return o.repeats > base.repeats;
-            case Step::EndRecording: return rank (o.screen) >= rank (Screen::Mix);
-            case Step::AbSwitch:     return o.abToggles > base.abToggles;
-            case Step::Style:        return o.styles > base.styles;
-            case Step::ToMix:        return rank (o.screen) >= rank (Screen::Final);
+            case Step::EndRecording: return rank (o.screen) >= rank (Screen::Final);
             case Step::Listen:       return o.listens > base.listens;
             case Step::Cut:          return o.cuts > base.cuts;
+            case Step::ToMix:        return rank (o.screen) >= rank (Screen::Mix);
+            case Step::AbSwitch:     return o.abToggles > base.abToggles;
+            case Step::Style:        return o.styles > base.styles;
+            case Step::Accept:       return o.accepts > base.accepts || o.screen == Screen::Done;
             case Step::Save:         return o.screen == Screen::Done;
+
             case Step::Done:         return false;
             case Step::Finish:       return false;
             case Step::Count:        return false;

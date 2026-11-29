@@ -72,7 +72,7 @@ public:
         addAndMakeVisible (equipmentButton);
 
         flow.setSteps ({ PL ("Ekran startowy"), PL ("Przygotowanie"), PL ("Nagranie"),
-                         PL ("Miks"), PL ("Posłuchaj całości") });
+                         PL ("Posłuchaj i popraw"), PL ("Miks") });
         flow.setTileMode();
         flow.setCurrent (0);
         addAndMakeVisible (flow);
