@@ -44,7 +44,7 @@ namespace pl
             case tw::Kind::OffAxis:        return PL ("odsunięcie od mikrofonu");
             case tw::Kind::LevelDrift:     return PL ("poziom odjeżdża");
             case tw::Kind::NoiseRise:      return PL ("szum tła rośnie");
-            case tw::Kind::Hum:            return PL ("przydźwięk");
+            case tw::Kind::Hum:            return PL ("brum z sieci");
             case tw::Kind::FalseStart:     return PL ("zły start");
             case tw::Kind::LowLevel:       return "za cicho";
         }
@@ -66,7 +66,7 @@ namespace pl
             case tw::Kind::OffAxis:        return "wróć na oś mikrofonu";
             case tw::Kind::LevelDrift:     return "poziom spadł — wróć bliżej";
             case tw::Kind::NoiseRise:      return "coś zaczęło szumieć w pokoju";
-            case tw::Kind::Hum:            return "przydźwięk z sieci — sprawdź kable";
+            case tw::Kind::Hum:            return "brum z sieci — sprawdź kable";
             case tw::Kind::FalseStart:     return "zacznij frazę od nowa";
             case tw::Kind::LowLevel:       return "mów głośniej albo bliżej";
         }
@@ -387,7 +387,7 @@ public:
         otherTextButton.onClick = [this] { openScript(); };
         addAndMakeVisible (otherTextButton);
 
-        musicButton.setButtonText (PL ("Wybierz podkład"));
+        musicButton.setButtonText (PL ("Dodaj muzykę"));
         musicButton.onClick = [this] { chooseBacking(); };
         addChildComponent (musicButton);
         editScriptButton.setButtonText (PL ("Wpisz lub wklej tekst"));
@@ -671,7 +671,7 @@ public:
         const bool rec = ask == zs::ui::closing::Ask::Recording;
         juce::AlertWindow::showOkCancelBox (juce::AlertWindow::QuestionIcon,
             rec ? PL ("Trwa nagrywanie") : PL ("Niezapisane zmiany"),
-            rec ? PL ("Zakończyć nagrywanie i zamknąć program?\n\nNagranie zostanie zapisane, a pomyłki po R zaczekają na decyzję po wczytaniu nagrania.")
+            rec ? PL ("Zakończyć nagrywanie i zamknąć program?\n\nNagranie zostanie zapisane, a powtórzone wersy zaczekają na decyzję po wczytaniu nagrania.")
                 : PL ("Cięcia (i przycięcie ciszy) nie trafiły do zapisanego odcinka i znikną po zamknięciu.\n\n")
                   + PL ("Oryginalne nagranie zostaje na dysku bez zmian."),
             rec ? PL ("Zakończ i zamknij") : PL ("Zamknij bez zapisu"),
@@ -748,7 +748,7 @@ public:
                 s.push_back (T::rectIn (*p, [p] { return p->textCard(); },
                              T::T ("Tu jest Twój tekst. Po pauzie kliknij wers albo falę — przycisk zmieni się na „Nagraj od linii” i wznowisz od tego miejsca.")));
                 s.push_back (T::of (p->tPause, T::T ("„Pauza” (spacja): nagranie czeka, aż je wznowisz.")));
-                s.push_back (T::of (p->tRepeat, T::T ("„Powtórz wers” (R): pomyłka? Przeczytaj wers jeszcze raz — nagranie leci dalej.")));
+                s.push_back (T::of (p->tRepeat, T::T ("„Powtórz wers” (R): pomyłka? Nagranie staje; wróć na początek wersu i kliknij „Nagraj od linii”.")));
                 s.push_back (T::of (p->tEnd, T::T ("„Zakończ nagranie” (Esc) kończy nagranie i od razu przenosi do „Posłuchaj i popraw”.")));
             }
             s.push_back (T::of (lamp, T::T ("Lampka pokazuje, czy nagranie się nadaje. Gdy zmieni kolor, program podpowie, co poprawić.")));
@@ -1608,6 +1608,8 @@ private:
         main.removeFromTop (zs::ScreenFrame::headHeight (getLocalBounds(), hardwareSubtitle()) + 8);
         assistOption.setBounds (main.removeFromBottom (30).removeFromLeft (420));   // pod listami urzadzen
         main.removeFromBottom (8);
+        // podpowiedz pod listami: co znaczy pasek przy mikrofonie (audyt 29.11, Marta: "szary pasek bez opisu")
+        settingsHintArea = main.removeFromBottom (juce::jmin (getHeight() < 720 ? 96 : 120, main.getHeight() / 3)).reduced (0, 4);
         selector->setBounds (main);
         auto side = settingsBox().reduced (22, 24);
         folderButton.setBounds (side.removeFromBottom (36)); side.removeFromBottom (8);
@@ -1622,6 +1624,13 @@ private:
         authorInput.setBounds (side.removeFromTop (34));
     }
     int settingsAuthorGap() const { return 10; }
+    juce::Rectangle<int> settingsHintArea;   ///< podpowiedz o pasku poziomu (Ustawienia)
+    static juce::String settingsHint()
+    {
+        return PL("Pasek obok mikrofonu pokazuje poziom dźwięku. Powiedz coś: pasek powinien się ruszać, a przy zwykłym mówieniu "
+                  "sięgać mniej więcej połowy. Stoi w miejscu? Wybierz inny mikrofon albo kliknij „Sprawdź sprzęt”.\n"
+                  "„Test” przy słuchawkach zagra krótki dźwięk. Zmiany zapisują się od razu.");
+    }
     /** Wiersz urzadzenia w panelu Ustawien: w niskim oknie (960x640) nazwa w 2 liniach, zeby zmiescilo sie pole autora. */
     int settingsDeviceRow() const { return getHeight() < 720 ? 80 : 108; }
 
@@ -1654,6 +1663,11 @@ private:
         side.removeFromTop (34 + settingsAuthorGap());
         g.setColour (zs::Ink::textDim()); g.setFont (juce::Font (zs::type::small));
         g.drawText (PL("AUTOR ODCINKÓW (TAG MP3)"), side.removeFromTop (24), juce::Justification::centredLeft);
+        if (! settingsHintArea.isEmpty())
+        {
+            g.setColour (zs::Ink::panel()); g.fillRoundedRectangle (settingsHintArea.toFloat(), 8.0f);
+            zs::ScreenFrame::wrapped (g, settingsHint(), settingsHintArea.reduced (16, 12), juce::Font (zs::type::small), zs::Ink::textNext());
+        }
     }
 
     static juce::String hardwareSubtitle() { return PL("Urządzenia, słuchawki, wzorzec brzmienia i folder nagrań."); }
@@ -1760,7 +1774,7 @@ private:
         if (startWithMusic)
         {
             auto row = main.removeFromTop (84);
-            musicButton.setButtonText (backingFile.existsAsFile() ? PL ("Zmień podkład") : PL ("Wybierz podkład"));
+            musicButton.setButtonText (backingFile.existsAsFile() ? PL ("Zmień muzykę") : PL ("Dodaj muzykę"));
             musicButton.setBounds (row.removeFromRight (156).withSizeKeepingCentre (140, 36));
             main.removeFromTop (10);
         }
@@ -3069,7 +3083,11 @@ private:
             case TutStep::Save:
                 return { PL ("Program miksuje całość i zapisuje pliki WAV i MP3 — to chwila."), inReviewTarget ("zapisz") };
             case TutStep::Done:
-                return { PL ("Tu jest Twój plik: „Pokaż w folderze” otworzy folder „Samouczek” z gotowym WAV i MP3."), inReviewTarget ("folder") };
+                // nie obiecuje MP3, gdy go nie ma (wtedy powod jest na ekranie, nad przyciskiem)
+                return { review != nullptr && ! review->savedHasMp3()
+                             ? PL ("Gotowe! „Pokaż w folderze” otworzy folder z gotowym plikiem WAV. Dlaczego nie ma MP3 — przeczytasz wyżej.")
+                             : PL ("Gotowe! „Pokaż w folderze” otworzy folder z gotowym MP3 i WAV (w „Samouczek”, podfolder „Gotowe odcinki”)."),
+                         inReviewTarget ("folder") };
             case TutStep::Finish: case TutStep::Count:
                 return { PL ("Umiesz już wszystko. Asystent zostaje włączony i podpowie przy kolejnych nagraniach — możesz go wyłączyć przełącznikiem obok Pomocy."),
                          inReview && review != nullptr ? review->tutorialTarget ("asystent") : T::of (assistToggle, {}) };
@@ -3359,7 +3377,7 @@ private:
               + PL ("” (") + juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2)
               + PL (") — leży w folderze nagrań.")
               + (recoveredLine.isNotEmpty() ? PL ("\n\nCzytanie urwało się na wersie: „") + recoveredLine + PL ("”.") : juce::String())
-              + (recoveredProposals > 0 ? PL ("\nMiejsca po R (") + juce::String (recoveredProposals)
+              + (recoveredProposals > 0 ? PL ("\nPowtórzone wersy (") + juce::String (recoveredProposals)
                                           + PL (") czekają na decyzję po wczytaniu nagrania.") : juce::String())
               + PL ("\n\nOtworzyć je teraz do odsłuchu?"),
             PL ("Otwórz"), PL ("Później"), this,

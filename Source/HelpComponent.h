@@ -45,27 +45,22 @@ namespace help
     {
         static const StepText s[stepCount] = {
             { "Przygotowanie",
-              "Na ekranie startowym wpisz nazwę projektu, wybierz „Sam głos” albo „Głos z podkładem” i kliknij Start. "
-              "W przygotowaniu wskaż mikrofon, wczytaj tekst do promptera (plik TXT albo wpisany) i ewentualnie muzykę. "
-              "Przy pierwszym razie program sam sprawdzi sprzęt — to chwila, a od tego zależy dobry dźwięk. Potem „Przejdź do nagrania →”." },
+              "Na ekranie startowym wpisz nazwę odcinka, wybierz „Sam głos” albo „Głos z podkładem” i kliknij Start. "
+              "W przygotowaniu wskaż mikrofon, dodaj tekst do promptera i, jeśli chcesz, muzykę. "
+              "Za pierwszym razem program sprawdzi sprzęt — to chwila. Potem „Przejdź do nagrania →”." },
             { "Nagranie",
-              "Naciśnij Nagraj albo spację i czytaj tekst z promptera. Zielona lampka mówi, że jest dobrze. "
-              "Pomyłka? Naciśnij R albo „Powtórz wers” i przeczytaj wers jeszcze raz — nagranie leci dalej. "
-              "Pauza to spacja; kliknij wers albo falę i wybierz „Nagraj od linii”. Koniec: „Zakończ nagranie” albo Esc — "
-              "program od razu przejdzie do „Posłuchaj i popraw”, a ciszę dłuższą niż 1,5 s na początku i końcu wytnie sam (można to cofnąć)." },
+              "Kliknij Nagraj albo naciśnij spację i czytaj tekst z promptera; zielona lampka znaczy, że jest dobrze. "
+              "Pomyłka? Naciśnij R: nagranie staje, kliknij „Nagraj od linii” i czytaj wers od początku. "
+              "Spacja to pauza. Koniec: „Zakończ nagranie” albo Esc." },
             { "Posłuchaj i popraw",
-              "Słuchasz nagrania jeszcze przed miksem. Kliknij falę, żeby posłuchać od tego miejsca; przeciągnij, żeby zaznaczyć fragment "
-              "(krawędzie poprawisz niebieskimi uchwytami), i kliknij „Wytnij” (z podkładem „Wycisz”) albo „Nagraj poprawkę”. „Cofnij” przywraca. "
-              "Przy poprawce program pokaże prompter i falę z czerwoną linią — kliknij wers albo falę, żeby ją przesunąć (nie dalej niż koniec zaznaczenia), "
-              "„Odtwórz”, żeby posłuchać, i „Nagraj poprawkę”. Pomarańczowe znaczniki na fali to miejsca, gdzie program ma wątpliwości, "
-              "czerwone — prawie pewny problem (przester); „Posłuchaj podejrzanych miejsc” przejdzie po nich po kolei. Gotowe? „Dalej: miks →”. "
-              "Uwaga: poprawka jednego zdania to „Nagraj poprawkę” tutaj — „Nagraj od linii” w kroku Nagranie wycina wszystko od tej linii do końca, "
-              "więc po skończonym nagraniu program zapyta, o co chodzi." },
+              "Słuchasz nagrania jeszcze przed miksem: kliknij falę, żeby posłuchać od tego miejsca. "
+              "Przeciągnij po fali, żeby zaznaczyć fragment, i kliknij „Wytnij” (z podkładem „Wycisz”) albo „Nagraj poprawkę”. "
+              "Pomarańczowe znaczniki to miejsca warte posłuchania, czerwone — prawie pewny problem. Gotowe? „Dalej: miks →”." },
             { "Miks",
-              "Program sam wyrównuje głośność i poprawia brzmienie głosu — najpierw na 15-sekundowej próbce. Wybierz jedno z trzech brzmień "
-              "i przełączaj „przed” i „po” (klawisz Tab), żeby usłyszeć różnicę. Gdy brzmi dobrze, kliknij „Akceptuję — miksuj całość”: "
-              "program zmiksuje cały odcinek i zapisze WAV i MP3 w folderze nagrań, a oryginał zostanie w „surowe (oryginały)”. "
-              "Chcesz jeszcze coś wyciąć? „← Wróć do odsłuchu” — miks policzy się potem od nowa. Szczegóły są w „Zaawansowane ustawienia”." } };
+              "Program wyrównuje głośność, ścisza hałas tła i poprawia brzmienie głosu — najpierw na 15-sekundowej próbce. "
+              "Wybierz jedno z trzech brzmień i przełączaj „przed” i „po” (klawisz Tab). "
+              "Brzmi dobrze? „Akceptuję — miksuj całość”, potem „Zapisz odcinek”. "
+              "Gotowe MP3 i WAV trafią do folderu „Gotowe odcinki”." } };
         return s;
     }
 
@@ -76,7 +71,7 @@ namespace help
         static const std::vector<KeyRow> r = {
             { nullptr, "NAGRANIE" },
             { "Spacja",          "Zacznij nagrywać; w trakcie — pauza i wznowienie" },
-            { "R",               "Powtórz wers: tekst wraca na początek wersu, nagranie leci dalej" },
+            { "R",               "Powtórz wers: pauza i powrót na początek wersu, potem „Nagraj od linii”" },
             { "Esc",             "Zakończ nagranie i przejdź do „Posłuchaj i popraw” (przed nagraniem: wyjście z promptera)" },
             { "↑ ↓ ← →   Home",  "Przewiń tekst w prompterze; Home — na początek" },
             { "+  /  −",         "Większy i mniejszy tekst w prompterze" },
@@ -87,8 +82,8 @@ namespace help
             { "+  −  0",         "Przybliż falę, oddal ją, pokaż całość" },
             { "N",               "Następne podejrzane miejsce" },
             { "Delete",          "Wytnij (z podkładem: wycisz) zaznaczony fragment" },
-            { "Enter  Backspace","Na liście powtórek po R (po awarii): zaznacz do wycięcia / zostaw" },
-            { "Esc",             "Usuń zaznaczenie; bez zaznaczenia — wróć do nagrania (program zapyta: poprawić fragment czy nagrać od nowa)" },
+            { "Enter  Backspace","Na liście powtórzonych wersów (po awarii): zaznacz do wycięcia / zostaw" },
+            { "Esc",             "Usuń zaznaczenie; bez zaznaczenia — wróć do nagrania (program zapyta: nagrać poprawkę czy wszystko od nowa)" },
             { nullptr, "MIKS" },
             { "Tab",             "Przełącz „przed” i „po” miksie" },
             { "Spacja",          "Odtwórz i zatrzymaj" },
@@ -113,7 +108,7 @@ namespace help
             { "Niebieskie okno Windows przy instalacji",
               "Windows pyta o zaufanie, bo instalator nie ma podpisu cyfrowego. Kliknij „Więcej informacji”, a potem „Uruchom mimo to”." },
             { "Nie wiem, gdzie są nagrania",
-              "W Ustawieniach kliknij „Folder nagrań…”. Wersje sprzed poprawek leżą obok, w folderze „surowe (oryginały)”." } };
+              "W Ustawieniach kliknij „Folder nagrań…”. Gotowe pliki są w jego podfolderze „Gotowe odcinki”, a wersje sprzed poprawek w „surowe (oryginały)”." } };
         return t;
     }
 }
@@ -427,10 +422,8 @@ private:
     static juce::String welcomeText()
     {
         return help::T ("Zielone światło poprowadzi Cię od mikrofonu do gotowego pliku MP3. "
-                        "Pierwszy raz? Samouczek przeprowadzi Cię przez cały program na krótkim nagraniu próbnym — "
-                        "nagrasz sześć zdań, wytniesz kawałek i zapiszesz gotowy plik. Próba nie miesza się z Twoimi odcinkami. "
-                        "Samouczek i pomoc znajdziesz potem pod przyciskiem „Pomoc”. "
-                        "Asystent, który podpowiada na kolejnych ekranach, jest włączony — wyłączysz go przełącznikiem „Asystent” obok „Pomoc”.");
+                        "Pierwszy raz? Samouczek w 5 minut przeprowadzi Cię przez program na nagraniu próbnym, które nie miesza się z Twoimi odcinkami. "
+                        "Samouczek i pomoc znajdziesz potem pod „Pomoc”, a podpowiedzi asystenta wyłączysz przełącznikiem „Asystent”.");
     }
 
     void open()

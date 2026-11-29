@@ -185,7 +185,7 @@ namespace plr
             case tw::Kind::OffAxis:        return PL ("odsunięcie");
             case tw::Kind::LevelDrift:     return PL ("poziom odjeżdża");
             case tw::Kind::NoiseRise:      return PL ("szum tła");
-            case tw::Kind::Hum:            return PL ("przydźwięk");
+            case tw::Kind::Hum:            return PL ("brum z sieci");
             case tw::Kind::FalseStart:     return PL ("zły start");
             case tw::Kind::LowLevel:       return "za cicho";
         }
@@ -797,6 +797,8 @@ public:
         na dysku zawsze, wiec ich to nie dotyczy. */
     bool hasUnsavedEdits() const { return takeVersion != loadedVersion && savedVersion != takeVersion; }
     juce::File sourceFile() const { return file; }
+    /** Ekran Gotowe: czy obok WAV powstal MP3 (samouczek nie obiecuje MP3, gdy go nie ma). */
+    bool savedHasMp3() const { return savedMp3 != juce::File(); }
 
     void end()
     {
@@ -840,7 +842,7 @@ public:
         if (id == "podejrzane") return T::of (doubtsButton, {});
         if (id == "przedpo")   return T::of (abButton, {});
         if (id == "brzmienia") return T::both (styleCards[0], styleCards[2], {});
-        if (id == "folder")    return T::of (folderButton, {});
+        if (id == "folder")    return doneMode ? T::rectIn (*this, [this] { return doneInfoRect(); }, {}) : T::of (folderButton, {});
         if (id == "asystent")  return T::of (assistToggle, {});
         return {};
     }
@@ -858,7 +860,7 @@ public:
         if (doneMode)
         {
             // dymek przy przyciskach pod sciezka: nie zaslania zdania o braku MP3 i nie obiecuje MP3, gdy go nie ma
-            s.push_back (T::both (folderButton, copyPathButton, savedMp3 != juce::File()
+            s.push_back (T::rectIn (*this, [this] { return doneInfoRect(); }, savedMp3 != juce::File()
                 ? T::T ("„Pokaż w folderze” otwiera folder z gotowym odcinkiem (MP3 i WAV). „Kopiuj ścieżkę” — wkleisz ją przy wysyłaniu pliku na stronę serwisu.")
                 : T::T ("„Pokaż w folderze” otwiera folder z gotowym plikiem WAV. „Kopiuj ścieżkę” kopiuje jego pełną ścieżkę.")));
             s.push_back (T::of (doneEditButton, T::T ("„Posłuchaj i popraw” — jeszcze coś wyciąć albo nagrać poprawkę; potem miks i zapis jeszcze raz.")));
@@ -1495,6 +1497,15 @@ private:
     }
     bool doneTight() const { return getHeight() < 720; }
     int doneVerdictH() const { return 56; }
+    /** Werdykt, sciezka i przyciski jako jedno wskazanie dymka: dymek nie
+        zaslania zdania o braku MP3, bo to zdanie jest w podswietlonym polu. */
+    juce::Rectangle<int> doneInfoRect() const
+    {
+        if (! doneMode) return {};
+        auto r = doneContent();
+        r.removeFromTop (68 + 10 + 18 + 40);
+        return r.removeFromTop (doneVerdictH() + 8 + 48 + 8 + 40).reduced (8, 0).expanded (0, 4);
+    }
     /** Wysokosc naglowka Gotowe: znak, napis, tytul, werdykt, odstep. */
     int doneHeadH() const { return 68 + 10 + 18 + 40 + doneVerdictH() + 8; }
     int doneButtonH() const { return doneTight() ? 32 : 36; }
@@ -1654,7 +1665,7 @@ private:
 
     juce::String decideSummary() const
     {
-        return PL("Po przerwanym nagraniu zostały powtórki po R. Przy każdej posłuchaj połączenia i zdecyduj — zaznacz do wycięcia albo zostaw. ")
+        return PL("Po przerwanym nagraniu zostały powtórzone wersy. Przy każdej posłuchaj połączenia i zdecyduj — zaznacz do wycięcia albo zostaw. ")
              + PL("Nagranie zmieni się dopiero po „Wytnij zaznaczone”. Potem posłuchasz całości i poprawisz, co trzeba.");
     }
 
@@ -1667,7 +1678,7 @@ private:
         for (const auto& c : list) if (c.sure) ++sure;
         const int n = (int) list.size(), d = n % 10, dd = n % 100;
         const juce::String word = n == 1 ? PL ("powtórkę") : (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) ? PL ("powtórki") : PL ("powtórek");
-        juce::AlertWindow::showOkCancelBox (juce::AlertWindow::QuestionIcon, PL ("Powtórki po R"),
+        juce::AlertWindow::showOkCancelBox (juce::AlertWindow::QuestionIcon, PL ("Powtórzone wersy"),
             PL ("Po przerwanym nagraniu znalazłem ") + juce::String (n) + " " + word
               + (sure > 0 ? PL (" (pewnych: ") + juce::String (sure) + PL ("). Wyciąć pewne? Resztę zostawię w nagraniu.")
                           : PL (". Żadna nie jest pewna — pokażę listę, żebyś zdecydował.")),
@@ -1686,7 +1697,7 @@ private:
         zs::ScreenFrame::paint(g,getLocalBounds(),file.getFileNameWithoutExtension(),
             PL("Spacja — połączenie · Enter — zaznacz do wycięcia · Backspace — zostaw · ↑↓ — miejsca · Esc — wróć"));
         auto side=zs::ScreenFrame::sidebar(getLocalBounds());zs::ScreenFrame::paintPanel(g,side);
-        auto main=zs::ScreenFrame::paintHead(g,getLocalBounds(),PL("03 / POSŁUCHAJ I POPRAW"),PL("Najpierw powtórki po R"),subtitle());
+        auto main=zs::ScreenFrame::paintHead(g,getLocalBounds(),PL("03 / POSŁUCHAJ I POPRAW"),PL("Najpierw powtórzone wersy"),subtitle());
         drawWave(g,main.removeFromTop(waveHeight()));
         drawStrip(g,main.removeFromTop(zs::ui::review::strip));
         g.setColour(Ink::textNow());g.setFont(juce::Font(zs::type::heading,juce::Font::bold));g.drawText(PL("Do decyzji"),side.reduced(22,24).removeFromTop(32),juce::Justification::centredLeft);
@@ -1861,7 +1872,7 @@ private:
     void goToMix() {
         if (! canEdit()) return;
         if (! cutPanel.empty()) {
-            note = PL("Najpierw zdecyduj o powtórkach po R i kliknij „Wytnij zaznaczone”.");
+            note = PL("Najpierw zdecyduj o powtórzonych wersach i kliknij „Wytnij zaznaczone”.");
             if (! editMode) { editMode = true; setRawMaterial(); }
             assessment.setText (decideSummary(), false); resized();
             repaint(); return;
@@ -2321,7 +2332,7 @@ private:
             case tw::Kind::LowLevel:       return PL ("Za cicho — głos mógł być daleko od mikrofonu.");
             case tw::Kind::TooHot:         return PL ("Bardzo głośno — blisko przesteru.");
             case tw::Kind::NoiseRise:      return PL ("Szum tła wyraźnie wzrósł.");
-            case tw::Kind::Hum:            return PL ("Buczenie (przydźwięk) w tle.");
+            case tw::Kind::Hum:            return PL ("Buczenie (brum z sieci) w tle.");
             case tw::Kind::DigitalSilence: return PL ("Cisza cyfrowa — dźwięk mógł się urwać.");
             case tw::Kind::LevelDrift:     return PL ("Poziom głosu odjeżdża.");
             case tw::Kind::OffAxis:        return PL ("Głos brzmi jak odsunięty od mikrofonu.");
@@ -2520,8 +2531,11 @@ private:
                              : PL ("Posłuchaj nagrania do końca, jeszcze przed miksem. Coś niepotrzebnego? Zaznacz na fali i kliknij Wytnij.");
 
         if (! editMode && tightDetails()) return {};   // miejsce na kafle w 960x640
-        if (! editMode) return PL("Delikatny — naturalnie · Studyjny — wyrównany · Mocny — radiowy. Ta sama głośność, porównaj przed i po.");
-        return PL("Surowe nagranie, jeszcze bez miksu. Najpierw zdecyduj o powtórkach po R.");
+        // audyt 29.11: miks ma mowic wprost, ze sciszy halas tla i co z muzyka (Decide.h: AI i odszumianie w Studyjnym i Mocnym)
+        if (! editMode) return hasMusic()
+            ? PL("Ta sama głośność, porównaj przed i po. Studyjny i Mocny ściszają hałas tła (telewizor, wentylator), gdy go słychać; muzyki z podkładu to nie dotyczy — leci osobno pod głosem.")
+            : PL("Ta sama głośność, porównaj przed i po. Studyjny i Mocny ściszają hałas tła (telewizor, wentylator), gdy go słychać; Delikatny zostawia głos jak nagrany.");
+        return PL("Surowe nagranie, jeszcze bez miksu. Najpierw zdecyduj o powtórzonych wersach.");
     }
     /** Zaawansowane rozwiniete w niskim oknie: chowamy podtytul i opisy brzmien. */
     bool tightDetails() const { return detailsMode && ! editMode && ! doneMode && getHeight() < 720; }
@@ -3166,7 +3180,7 @@ private:
             }
             cutPanel.load(file,review.rawAudio(),sr); resized();
             note=PL("Wycięto 0 fragmentów. Obie wersje pozostają w nagraniu. Pełne nagranie jest w folderze surowe (oryginały).");
-            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon,PL("Powtórki po R"),note);
+            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon,PL("Powtórzone wersy"),note);
             repaint(); return;
         }
         const int n=result.cuts, d=n%10, dd=n%100;
@@ -3181,7 +3195,7 @@ private:
         if(staleList) {
             message+=PL(" Nie udało się usunąć starej listy cięć — sprawdź plik .ciecia.tsv przed ponownym otwarciem.");
         }
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon,PL("Powtórki po R"),message);
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon,PL("Powtórzone wersy"),message);
         // nowa wersja pliku: wczytanie i przesluchanie znow w tle
         load(file,{},false,false,[this,staleList,message] {
             if(staleList) { cutPanel.load(juce::File(),{},sr); resized(); }

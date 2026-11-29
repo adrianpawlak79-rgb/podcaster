@@ -754,7 +754,7 @@ private:
 
         SetupFinding f;
         char m[96];
-        std::snprintf (m, sizeof (m), "przesłuch %.0f dBFS (głos %.0f dBFS)",
+        std::snprintf (m, sizeof (m), "słuchawki w mikrofonie %.0f dBFS (głos %.0f dBFS)",
                        report.bleedDb, report.speechPeakDb);
         f.measured = m;
 
@@ -763,7 +763,7 @@ private:
             f.passed = false;
             f.headline = "Słuchawki uciekają do mikrofonu.";
             f.detail = "Ścisz je albo zmień na zamknięte. Przy nagrywaniu do podkładu "
-                       "ten przesłuch wejdzie w nagranie i nie da się go potem oddzielić "
+                       "ten dźwięk ze słuchawek wejdzie w nagranie i nie da się go potem oddzielić "
                        "od głosu.";
         }
         else

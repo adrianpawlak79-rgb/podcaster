@@ -863,7 +863,7 @@ public:
         tEnd.setButtonText (PL ("Zakończ nagranie"));     zs::Look::setIcon (tEnd, zs::Look::Icon::Stop);
         // R byl tylko pod klawiszem (przeglad ekranu nagrania 24.10)
         tRepeat.setButtonText (PL ("Powtórz wers")); zs::Look::setIcon (tRepeat, zs::Look::Icon::Loop);
-        tRepeat.setTooltip (PL ("Wróć na początek wersu i przeczytaj go jeszcze raz — nagranie trwa dalej (R)"));
+        tRepeat.setTooltip (PL ("Nagranie staje; przeczytaj wers jeszcze raz i kliknij „Nagraj od linii” (R)"));
         tRepeat.onClick = [this] { repeatLine(); };
         tRecord.setTooltip (PL ("Nagraj (spacja)")); tPause.setTooltip (PL ("Pauza (spacja)"));
         tPlay.setTooltip (PL ("Odsłuchaj od zaznaczonego miejsca")); tEnd.setTooltip (PL ("Zakończ nagranie (Esc)"));
@@ -1430,7 +1430,7 @@ public:
                      : pick (PL ("POPRAWKA  ·  nagrasz od czerwonej linii do żółtej  ·  kliknij wers albo falę, żeby przesunąć linię"),
                              PL ("POPRAWKA  ·  kliknij wers albo falę, żeby przesunąć linię"));
             else
-            text = pz.ahead    ? pick (PL ("PAUZA  ·  tego wersu jeszcze nie czytałeś — kliknij ten, przy którym jesteś, albo wcześniejszy"),
+            text = pz.ahead    ? pick (PL ("PAUZA  ·  tego wersu jeszcze nie czytasz — kliknij ten, przy którym jesteś, albo wcześniejszy"),
                                        PL ("PAUZA  ·  ten wers jeszcze przed Tobą — kliknij wcześniejszy"))
                  : pz.tooOld   ? pick (PL ("PAUZA  ·  ten wers jest dalej niż 5 minut wstecz — tak daleko nie wznowisz; nagraj poprawkę w „Posłuchaj i popraw”"),
                                        PL ("PAUZA  ·  za daleko wstecz — nagraj poprawkę po nagraniu"))

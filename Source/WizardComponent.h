@@ -76,7 +76,7 @@ public:
             s << PL (", szczyty ") << juce::String (rep.speechPeakDb, 1) << " dBFS";
 
         if (rep.humHz > 0.0)
-            s << PL (", przydźwięk ") << juce::String ((int) rep.humHz) << " Hz";
+            s << PL (", brum z sieci ") << juce::String ((int) rep.humHz) << " Hz";
 
         return s;
     }
@@ -128,6 +128,9 @@ public:
 
         skipButton.setButtonText (PL ("Pomiń sprawdzanie"));
         skipButton.onClick = [this] { if (onFinished) onFinished(); };
+        // drugorzedny: nizszy i przygaszony, zeby najjasniejsze bylo „Dalej” (audyt 29.11, Marta)
+        skipButton.setAlpha (0.72f);
+        skipButton.setTooltip (PL ("Sprawdzenie możesz zrobić później: Ustawienia → Sprawdź sprzęt."));
         addAndMakeVisible (skipButton);
 
         setWantsKeyboardFocus (true);
@@ -219,7 +222,7 @@ public:
         auto stepArea = zs::ScreenFrame::mainArea(getLocalBounds());
         stepArea.removeFromTop(48);
         steps.setBounds(stepArea.removeFromTop(zs::StepBar::preferredHeight));
-        skipButton.setBounds(side.removeFromBottom(38)); side.removeFromBottom(10);
+        skipButton.setBounds(side.removeFromBottom(30).reduced(24, 0)); side.removeFromBottom(10);
         againButton.setBounds(side.removeFromBottom(38)); side.removeFromBottom(10);
         nextButton.setBounds(side.removeFromBottom(56));
         auto c = card().reduced (32, 28);
@@ -262,12 +265,12 @@ private:
         juce::String summary;
         if (measuredStep (tw::SetupStep::Room)) {
             summary << PL("Tło pokoju\n") << juce::String (result.noiseFloorDb, 1) << " dBFS\n\n";
-            if (result.humHz > 0.0) summary << PL("Przydźwięk\n") << juce::String ((int) result.humHz) << " Hz\n\n";
+            if (result.humHz > 0.0) summary << PL("Brum z sieci\n") << juce::String ((int) result.humHz) << " Hz\n\n";
         }
         if (measuredStep (tw::SetupStep::Level))
             summary << PL("Szczyty mowy\n") << juce::String (result.speechPeakDb, 1) << " dBFS\n\n";
         if (measuredStep (tw::SetupStep::Bleed))
-            summary << PL("Przesłuch słuchawek\n") << juce::String (result.bleedDb, 0) << " dBFS\n\n";
+            summary << PL("Dźwięk ze słuchawek w mikrofonie\n") << juce::String (result.bleedDb, 0) << " dBFS\n\n";
         return summary.isEmpty() ? PL("Tutaj pojawią się wyniki zakończonych pomiarów tła pokoju i głosu.") : summary.trimEnd();
     }
 
@@ -428,7 +431,7 @@ private:
             s << PL (", szczyty mowy ") << juce::String (rep.speechPeakDb, 1) << " dBFS";
 
         if (rep.humHz > 0.0)
-            s << PL (", przydźwięk ") << juce::String ((int) rep.humHz) << " Hz";
+            s << PL (", brum z sieci ") << juce::String ((int) rep.humHz) << " Hz";
 
         s << ".\n\n";
 

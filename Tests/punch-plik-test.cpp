@@ -210,8 +210,8 @@ int main()
         const auto doneMp3 = doneDir.getChildFile ("Odcinek.mp3");
         doneMp3.replaceWithText ("gotowy");
         zs::gotowe::remember (ow, { doneMp3 });
-        ok (zs::gotowe::hasMix (ow) && zs::gotowe::titleFromRecording (ow) == "Odcinek",
-            "gotowe: lista przy nagraniu, tytul bez daty");
+        ok (zs::gotowe::hasMix (ow) && zs::gotowe::listed (ow).size() == 1,
+            "gotowe: lista przy nagraniu");
 
         // z podkladem dlugosc musi sie zgadzac: 1,5 s poprawki na 2,0 s fragmentu -> odmowa, nic nie ruszone
         const auto refused = zs::replaceRecordedRange (ow, cw, 0.5, 2.5, true);
