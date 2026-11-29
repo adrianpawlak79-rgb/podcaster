@@ -134,6 +134,29 @@ int main (int argc, char** argv)
                num (seamStep, "") + " / " + num (refStep, ""));
     }
 
+    std::printf ("4. TakeReview::editMixed i setTake(keepDecision)\n");
+    {
+        const auto cuts = sets[0];
+        zs::TakeReview r;
+        r.setTake (raw, sr, {});
+        r.run();
+        const auto params = r.whatIDecided().params; const double nf = r.whatIDecided().noiseFloorDb;
+        auto a = cutAll (r.rawAudio(), sr, cuts), b = cutAll (r.mixedAudio(), sr, cuts);
+        const size_t len = a.size();
+        r.editMixed (std::move (a), std::move (b), zs::TakeReview::listenOffline (cutAll (raw, sr, cuts), sr));
+        check (r.stage() == zs::TakeReview::Stage::Ready && r.rawAudio().size() == len && r.mixedAudio().size() == len,
+               "po cieciu miks gotowy, surowe i miks tej samej dlugosci");
+        check (r.mixValid(), "miks nadal wazny (szczyt pod sufitem)");
+
+        // poprawka fragmentu: nowe nagranie, ta sama decyzja
+        r.setTake (cutAll (raw, sr, sets[1]), sr, {}, true);
+        r.run (zs::TakeReview::podcastWish(), {}, 0.0, true);
+        check (r.whatIDecided().params.denoiseDb == params.denoiseDb && r.whatIDecided().params.highpassHz == params.highpassHz && r.whatIDecided().noiseFloorDb == nf,
+               "keepDecision: miks calosci z ta sama decyzja");
+        r.setTake (raw, sr, {});
+        check (r.stage() == zs::TakeReview::Stage::Listening, "zwykle setTake: decyzja od nowa");
+    }
+
     std::printf ("\nNajwieksza roznica glosnosci: %.2f LU\n", worstLu);
     std::printf (fails == 0 ? "\nWszystko OK — ciecie gotowego miksu wystarcza.\n\n"
                             : "\n%d sprawdzen ZLE — ciecie wymaga przeliczenia miksu.\n\n", fails);
