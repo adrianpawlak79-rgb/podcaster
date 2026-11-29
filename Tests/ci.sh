@@ -95,6 +95,7 @@ TESTY=(
   "watpliwosci-test"
   "id3-test t2.wav"
   "samouczek-test"
+  "cisza-test"
 )
 
 ZNANE=$(grep -v '^#' znane-bledy.txt 2>/dev/null | awk '{print $1}')
