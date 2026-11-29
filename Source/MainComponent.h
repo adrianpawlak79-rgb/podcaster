@@ -1138,7 +1138,8 @@ public:
         flow.setBounds (zs::ScreenFrame::stepsArea (getLocalBounds()));
         if (settingsOpen) { layoutHardwareSettings(); return; }
         if (preparation) { layoutPreparation(); return; }
-        preparationButton.setBounds (getWidth() - 478, 14, 174, 36);
+        // na lewo od "Asystenta" (stal pod nim: zrzut samouczek-nagraj-small)
+        preparationButton.setBounds (assistToggle.getX() - 8 - 174, 14, 174, 36);
         auto card = homeCard();
         auto side = zs::ScreenFrame::sidebar (getLocalBounds()).reduced (22, 24);
         side.removeFromTop (114);

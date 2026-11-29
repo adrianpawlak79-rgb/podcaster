@@ -817,10 +817,12 @@ public:
         if (previewLive)        // tylko zrzut ekranu
         {
             const double now = preRollStartSec + (double) preRollHistory.size() / preRollRate;
-            const auto view = tw::EditedView::render (preRollHistory, preRollStartSec, preRollRate, now, removedSpans, liveStripSec);
-            viewSpans = &removedSpans; viewNow = now;
+            const auto peaks = tw::EditedView::columnPeaks (preRollHistory, preRollStartSec, preRollRate, now, removedSpans,
+                                                            liveStripSec, now - liveStripSec, now, stripLayout (area).wave.getWidth());
+            static const std::vector<float> view;
+            viewSpans = &removedSpans; viewNow = now; livePeaks = &peaks;
             drawStrip (g, area, view, now - liveStripSec, preRollRate, now - liveStripSec, now, false);
-            viewSpans = nullptr;
+            viewSpans = nullptr; livePeaks = nullptr;
             return;
         }
         if (! recorder.isRecording())
@@ -855,7 +857,6 @@ public:
         }
         const double now = start + (double) live.size() / rate;
         auto spans2 = removedSpans;
-        const auto view = tw::EditedView::render (live, start, rate, now, spans2, 2.0 * span);
         viewSpans = &spans2; viewNow = now;
         double t0 = now + liveAheadSec - span;
         if (punchFrac >= 0.0)
@@ -863,12 +864,20 @@ public:
             const double a = punchResumeRaw - punchFrac * span;   // szew stoi tam, gdzie stala linia
             if (now - a < span - liveAheadSec) t0 = a; else punchFrac = -1.0;
         }
+        // Szczyty kolumn prosto z pamieci, bez skladania calego okna po cieciach:
+        // po "Nagraj od linii" i R klatka trwala 12-90 ms i okno przestawalo
+        // reagowac (Tests/fala-test.cpp). Wynik ten sam co render() + petla nizej.
+        const auto peaks = tw::EditedView::columnPeaks (live, start, rate, now, spans2, 2.0 * span,
+                                                        t0, t0 + span, stripLayout (area).wave.getWidth());
+        static const std::vector<float> view;
+        livePeaks = &peaks;
         // Jak w DAW (Adrian 25.10, zrzut ze Studio One): glowica "teraz" nie na
         // samej krawedzi, tylko z kawalkiem przyszlosci po prawej — widac, co
         // nadchodzi w podkladzie; nagrane to kolorowy blok do glowicy.
         livePlayhead = now; liveRecordedFrom = now - (recorder.recordedSeconds() - tw::EditedView::removedAfter (0.0, recorder.recordedSeconds(), removedSpans));
         drawStrip (g, area, view, now - 2.0 * span, rate, t0, t0 + span, false);
         livePlayhead = -1.0e9;
+        livePeaks = nullptr;
         viewSpans = nullptr;
     }
 
@@ -877,6 +886,7 @@ public:
     double livePlayhead = -1.0e9, liveRecordedFrom = 0.0;
     double liveSpanSec = liveStripSec, punchFrac = -1.0, punchResumeRaw = 0.0;   ///< tylko na czas drawStrip na zywo
     bool previewLive = false;
+    const std::vector<float>* livePeaks = nullptr;   ///< gotowe szczyty kolumn (pasek na zywo)
 
     void drawStrip (juce::Graphics& g, juce::Rectangle<int> area, const std::vector<float>& hist,
                     double histStart, double rate, double t0, double t1, bool paused)
@@ -998,6 +1008,8 @@ public:
             if (paused && pz.resuming && pz.selected && a > pz.cutSec) break;   // w odliczaniu: za linia pusto
             const auto i0 = (long) ((a - histStart) * sr), i1 = (long) ((b - histStart) * sr);
             float pk = 0.0f;
+            if (livePeaks != nullptr) pk = (size_t) px < livePeaks->size() ? (*livePeaks)[(size_t) px] : 0.0f;
+            else
             for (long i = juce::jmax (0L, i0); i < i1 && i < (long) hist.size(); ++i)
                 pk = juce::jmax (pk, std::abs (hist[(size_t) i]));
             if (pk <= 0.0f) continue;

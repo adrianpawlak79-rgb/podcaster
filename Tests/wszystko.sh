@@ -31,6 +31,7 @@ $CXX $FLAGS czasy-wersow-test.cpp -o czasy-wersow-test
 $CXX $FLAGS punkt-ciecia-test.cpp -o punkt-ciecia-test
 $CXX $FLAGS punch-test.cpp       -o punch-test
 $CXX $FLAGS preroll-test.cpp     -o preroll-test
+$CXX $FLAGS fala-test.cpp        -o fala-test
 $CXX $FLAGS znaczki-test.cpp     -o znaczki-test
 $CXX $FLAGS lista-ciec-test.cpp  -o lista-ciec-test
 $CXX $FLAGS samouczek-test.cpp  -o samouczek-test
@@ -64,6 +65,7 @@ espeak-ng -v pl -s 150 -w /tmp/mowa.wav \
 ./punkt-ciecia-test
 ./punch-test
 ./preroll-test
+./fala-test
 ./znaczki-test
 ./lista-ciec-test
 ./samouczek-test

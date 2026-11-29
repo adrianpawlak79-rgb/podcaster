@@ -75,6 +75,7 @@ TESTY=(
   "punkt-ciecia-test"
   "punch-test"
   "preroll-test"
+  "fala-test"
   "znaczki-test"
   "lista-ciec-test"
   "zapis-test"
