@@ -63,6 +63,7 @@
 #include "DSP/Mix/MusicBed.h"
 #include "DSP/Doubts.h"
 #include "DSP/LineLog.h"
+#include "PunchFile.h"
 #include <limits>
 #include <memory>
 #include <regex>
@@ -219,7 +220,9 @@ public:
     }
     /** Nastepne wczytanie to nagranie po poprawce fragmentu (albo powrot z niej):
         bez przycinania ciszy, od razu "Posluchaj i popraw" (miks przy "Dalej: miks"). */
-    void expectReplacementReload() { replacementReload = true; }
+    /** inserted=false: poprawka nie weszla (odrzucona, przerwana, blad) —
+        bez "Nowy fragment wstawiony" nad fala (QA W5). */
+    void expectReplacementReload (bool inserted = true) { replacementReload = true; replacementInserted = inserted; }
     /** Przejście do przygotowania z paska kroków; bieżący montaż zostaje w pamięci. */
     std::function<void()> onGoToPreparation;
     /** Powrót do istniejącego ekranu startowego z paska workflow. */
@@ -549,8 +552,9 @@ public:
         recorder.attachPlayer (nullptr);
 
         const bool afterReplacement = std::exchange (replacementReload, false);
+        const bool insertedNow = std::exchange (replacementInserted, true);
         previewSync = waitForIt;
-        undoStack.clear(); editLog.clear(); untrimmed.clear(); trimHead = trimTail = 0.0; cutsDone = 0; cutSecDone = 0.0;
+        undoStack.clear(); editLog.clear(); diskEdits.clear(); untrimmed.clear(); trimHead = trimTail = 0.0; cutsDone = 0; cutSecDone = 0.0;
         replacementUndoAvailable = false; replacementSeams.clear(); cutFrom=cutTo=-1;editMode=detailsMode=finalMode=doneMode=false;
         doubts.clear(); doubtIndex = -1; hoverDoubt = -1; keptDoubts.clear(); thenFinal = false; finalHint.clear();
         words.clear(); assessment.clear(); reviewSummary.clear(); resized();
@@ -631,7 +635,7 @@ public:
                     out->musicError = musicPath.existsAsFile() ? out->music.load (musicPath, out->rate)
                                     : PL ("Nie ma pliku muzyki „") + musicPath.getFileName() + PL ("” — miks bez podkładu.");
             },
-            [this, out, waitForIt, then, afterReplacement, name = wavFile.getFileName()]
+            [this, out, waitForIt, then, afterReplacement, insertedNow, name = wavFile.getFileName()]
             {
                 if (out->error.isNotEmpty())
                 {
@@ -654,6 +658,7 @@ public:
                 untrimmed = std::move (out->untrimmed); trimHead = out->head; trimTail = out->tail;
                 if (trimTail > 0.0) editLog.push_back ({ review.seconds() + trimHead, review.seconds() + trimHead + trimTail });
                 if (trimHead > 0.0) editLog.push_back ({ 0.0, trimHead });
+                for (const auto& c : editLog) diskEdits.push_back ({ c.first, c.second, false });
                 if (! editLog.empty()) ++takeVersion;   // kopia w pamieci rozni sie od pliku
 
                 cutPanel.load(file, review.rawAudio(), sr);
@@ -679,7 +684,7 @@ public:
                 {
                     // od razu "Posluchaj i popraw" na surowym nagraniu; miks
                     // policzy sie dopiero przy "Dalej: miks"
-                    if (afterReplacement) finalHint = PL ("Nowy fragment wstawiony. Posłuchaj szwów (pomarańczowe znaczniki).");
+                    if (afterReplacement && insertedNow) finalHint = PL ("Nowy fragment wstawiony. Posłuchaj szwów (pomarańczowe znaczniki).");
                     enterFinal();
                 }
 
@@ -2055,7 +2060,7 @@ private:
     struct UndoStep
     {
         std::vector<float> raw; std::vector<tw::Event> events;
-        size_t logSize = 0; int cuts = 0; double cutSec = 0.0;
+        size_t logSize = 0, diskSize = 0; int cuts = 0; double cutSec = 0.0;
         std::vector<double> seams, kept; std::vector<zs::doubt::LampMark> lamp;
     };
 
@@ -2100,12 +2105,13 @@ private:
                 if (! out->ok) { note = PL ("Nie udało się wyciąć tego fragmentu. Zaznacz go jeszcze raz."); repaint(); return; }
                 UndoStep u;
                 u.raw = review.rawAudio(); u.events = review.events();
-                u.logSize = editLog.size(); u.cuts = cutsDone; u.cutSec = cutSecDone;
+                u.logSize = editLog.size(); u.diskSize = diskEdits.size(); u.cuts = cutsDone; u.cutSec = cutSecDone;
                 u.seams = replacementSeams; u.kept = keptDoubts; u.lamp = lampMarks;
                 undoStack.push_back (std::move (u));
                 if (undoStack.size() > 5) undoStack.erase (undoStack.begin());
                 review.setTake (std::move (out->raw), sr, std::move (out->events), true);   // miks od nowa przy "Dalej: miks"
                 beforeEnv = std::move (out->before); afterEnv = {};
+                diskEdits.push_back ({ from, to, mute });
                 if (! mute)
                 {
                     editLog.push_back ({ from, to });
@@ -2146,7 +2152,7 @@ private:
         auto u = std::move (undoStack.back()); undoStack.pop_back();
         const double at = player.positionSec();
         review.setTake (std::move (u.raw), sr, std::move (u.events), true);
-        editLog.resize (u.logSize); cutsDone = u.cuts; cutSecDone = u.cutSec;
+        editLog.resize (u.logSize); diskEdits.resize (u.diskSize); cutsDone = u.cuts; cutSecDone = u.cutSec;
         replacementSeams = u.seams; keptDoubts = u.kept; lampMarks = u.lamp;
         beforeEnv.build (review.rawAudio(), sr, 1400);
         afterEdit (juce::jmin (at, review.seconds()));
@@ -2181,7 +2187,7 @@ private:
             {
                 review.setTake (std::move (out->mono), sr, std::move (out->events), true);
                 beforeEnv = std::move (out->env); afterEnv = {};
-                trimHead = trimTail = 0.0; editLog.clear();
+                trimHead = trimTail = 0.0; editLog.clear(); diskEdits.clear();
                 afterEdit (0.0);
                 loadedVersion = takeVersion;   // jak na dysku
                 note = PL ("Cisza przywrócona — nagranie jak na dysku.");
@@ -2212,15 +2218,17 @@ private:
         auto err = std::make_shared<juce::String>();
         const auto wav = file;
         const auto log = editLog;
+        const auto edits = diskEdits;
         const auto lamp = zs::doubt::lampToText (lampMarks);
-        const int rate = (int) sr;
+        const double rate = sr;
         runJob (PL ("Zapisuję zmiany w nagraniu…"), 0,
-            [this, err, wav, log, lamp, rate]
+            [this, err, wav, log, edits, lamp, rate]
             {
                 const auto temp = wav.getSiblingFile (wav.getFileNameWithoutExtension() + ".zmiany.tmp.wav");
-                const auto& a = review.rawAudio();
-                const auto e = wavio::writePcm (temp.getFullPathName().toStdString(), { a.data() }, a.size(), rate, 24);
-                if (! e.empty()) { *err = PL ("nie mogę zapisać nagrania"); temp.deleteFile(); return; }
+                // format i kanaly jak w oryginale (QA W2/B1), nie mono 24-bit
+                juce::String e;
+                if (! zs::writeEditedTake (wav, temp, review.rawAudio(), rate, edits, e))
+                { *err = PL ("nie mogę zapisać nagrania"); temp.deleteFile(); return; }
                 const auto dir = wav.getParentDirectory().getChildFile ("surowe");
                 dir.createDirectory();
                 const auto rawCopy = dir.getNonexistentChildFile (wav.getFileNameWithoutExtension(), ".wav", false);
@@ -2251,7 +2259,10 @@ private:
                     note = PL ("Nie udało się przygotować poprawki: ") + *err + PL (". Nagranie jest bez zmian.");
                     repaint(); return;
                 }
-                loadedVersion = takeVersion; editLog.clear(); untrimmed.clear(); trimHead = trimTail = 0.0;
+                loadedVersion = takeVersion; editLog.clear(); diskEdits.clear(); untrimmed.clear(); trimHead = trimTail = 0.0;
+                // plik na dysku i .wersy.txt sa juz po zmianach — cofanie w pamieci
+                // rozjechaloby je z dyskiem (QA W4); stare wersje leza w "surowe"
+                undoStack.clear();
                 if (then) then();
             });
     }
@@ -3297,6 +3308,7 @@ private:
     juce::Label selection;
     double cutFrom=-1,cutTo=-1;
     std::vector<UndoStep> undoStack;            ///< "Cofnij" po cieciach (najwyzej 5)
+    std::vector<zs::DiskEdit> diskEdits;        ///< wyciecia i wyciszenia w kolejnosci — do powtorzenia na kanalach pliku przy zapisie
     std::vector<std::pair<double, double>> editLog;   ///< wyciecia w kolejnosci (czasy po poprzednich) — do przeliczenia wersow przy zapisie na dysk
     std::vector<float> untrimmed;               ///< nagranie sprzed przyciecia ciszy (Cofnij w Miksie)
     double trimHead = 0.0, trimTail = 0.0;      ///< przycieta cisza (s)
@@ -3307,6 +3319,7 @@ private:
     std::vector<zs::doubt::LampMark> lampMarks; ///< zmiany lampki w trakcie nagrania (.lampka.txt)
     juce::Rectangle<int> doubtSummaryArea, doubtCard, doubtTextArea, legendArea;
     juce::String finalHint;                     ///< zdanie nad fala (np. po "Popraw fragment")
+    bool replacementInserted = true;
     bool thenFinal = false, replacementReload = false, bedStale = false, previewSync = false;
     double stopAt = -1.0;                       ///< "Posluchaj zaznaczenia"/miejsca: tu stop
     std::vector<float> bedMono;                 ///< glos po miksie z muzyka (mono)
