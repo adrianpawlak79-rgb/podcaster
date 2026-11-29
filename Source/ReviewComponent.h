@@ -1812,6 +1812,7 @@ private:
         }
         player.pause(); stopSeam(); stopAt = -1.0;
         editMode = false; detailsMode = false; doneMode = false; finalMode = false;
+        finalHint.clear(); doubtIndex = hoverDoubt = -1; cutFrom = cutTo = -1.0;
         note = trimNote();
         viewLen = 0.0; viewFrom = 0.0;
         if (mixedVersion == takeVersion && mixedStyle == wish.style && mixedTweaks == tweaks
