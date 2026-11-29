@@ -59,6 +59,34 @@ int main()
         check (std::abs (lead - 3.2) < 0.05, "stuk w ciszy nie przesuwa poczatku", n2 (lead));
     }
 
+    std::printf ("1b. Cisza na koncach z telewizorem w tle (raport audio 29.11, W3)\n");
+    {
+        // "telewizor": inna mowa przez cale nagranie, ok. 20 dB pod glosem
+        // (szczyty ramek -35 dBFS, mowa -17 dBFS), 4 s przed i 6 s po mowie
+        const double len = 30.0;
+        std::vector<float> x ((size_t) (len * sr), 0.0f);
+        uint32_t seed = 777u;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            const float r = (float) ((int) (seed >> 9) - (1 << 22)) / (float) (1 << 22);
+            const double t = (double) i / sr;
+            const double syl = std::max (0.0, std::sin (2.0 * 3.14159265358979 * 3.1 * t)) * (0.5 + 0.5 * std::sin (2.0 * 3.14159265358979 * 0.37 * t));
+            x[i] = 0.035f * (float) syl * r;
+        }
+        speech (x, sr, 4.0, 24.0);
+        double lead = 0, trail = 0; edgeSilence (x, sr, lead, trail);
+        const auto t = edgeTrim (x, sr);
+        check (t.head > 3.0 && t.head < 3.6, "4 s telewizora przed mowa: przyciete do ok. 0,5 s", n2 (t.head) + " (cisza " + n2 (lead) + ")");
+        check (t.tail > 5.0 && t.tail < 5.6, "6 s telewizora po mowie: przyciete do ok. 0,5 s", n2 (t.tail) + " (cisza " + n2 (trail) + ")");
+        // cichszy ciag tuz przy mowie (oddech, wybrzmienie) zostaje
+        std::vector<float> y ((size_t) (12.0 * sr), 0.0003f);
+        speech (y, sr, 3.0, 9.0);
+        speech (y, sr, 2.6, 2.85, 0.04f);   // oddech 0,15 s przed slowem, 14 dB ciszej
+        edgeSilence (y, sr, lead, trail);
+        check (std::abs (lead - 2.6) < 0.05, "oddech tuz przed pierwszym slowem nalezy do mowy", n2 (lead));
+    }
+
     std::printf ("2. Przester i dlugie przerwy\n");
     {
         std::vector<float> x ((size_t) (30.0 * sr), 0.0003f);
