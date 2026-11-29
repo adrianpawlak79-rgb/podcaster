@@ -641,7 +641,8 @@ public:
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
                                              { if (safe != nullptr && safe->inStart) safe->showWelcome(); });
         // Samouczek przerwany zamknieciem programu: propozycja dokonczenia.
-        else if (! previewMode && ! openForReview.existsAsFile() && settings.tutorialRunning())
+        // (gdy czeka odzyskane nagranie, pytamy o samouczek dopiero po tamtym oknie — offerRecovered)
+        else if (! previewMode && ! openForReview.existsAsFile() && settings.tutorialRunning() && recovered == juce::File())
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
                                              { if (safe != nullptr && safe->inStart) safe->offerTutorialResume(); });
     }
@@ -2888,7 +2889,8 @@ private:
         switch (s)
         {
             case TutStep::Welcome:
-                return { PL ("Zrobimy razem krótkie nagranie próbne — około 5 minut, od mikrofonu do gotowego pliku. ")
+                return { (tutorial.isShowOnly() ? PL ("Przejdziemy razem cały program — około 5 minut, od przygotowania do gotowego pliku (bez mikrofonu tylko pokażę, co gdzie jest). ")
+                                                 : PL ("Zrobimy razem krótkie nagranie próbne — około 5 minut, od mikrofonu do gotowego pliku. "))
                          + PL ("Tekst próby jest już wczytany. Nagrania trafią do osobnego folderu „Samouczek” i nie pomieszają się z odcinkami."),
                          T::rectIn (*this, [this]   // karty "Odcinek" i "Tekst do promptera" (jak w layoutPreparation)
                          {
@@ -2907,7 +2909,7 @@ private:
                 return { PL ("Kliknij „Nagraj” (albo spacja) i czytaj tekst na głos. Prompter sam przesuwa się za Twoim głosem."),
                          inPrompterBtn (p != nullptr ? &p->tRecord : nullptr) };
             case TutStep::Pause:
-                return { PL ("Świetnie! Po zdaniu lub dwóch zrób pauzę: „Pauza” albo spacja."),
+                return { (tutorial.isShowOnly() ? juce::String() : PL ("Świetnie! ")) + PL ("Po zdaniu lub dwóch zrób pauzę: „Pauza” albo spacja."),
                          inPrompterBtn (p != nullptr ? &p->tPause : nullptr) };
             case TutStep::LineResume:
                 return { PL ("Na pauzie kliknij wers, który chcesz przeczytać jeszcze raz, a potem „Nagraj od linii”. To, co było po linii, wypadnie z nagrania."),
@@ -3228,7 +3230,9 @@ private:
             PL ("Otwórz"), PL ("Później"), this,
             juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), wav] (int result)
             {
-                if (result == 1 && safe != nullptr && wav.existsAsFile()) safe->openReview (wav, false, true);
+                if (safe == nullptr) return;
+                if (result == 1 && wav.existsAsFile()) safe->openReview (wav, false, true);
+                else if (safe->inStart && safe->settings.tutorialRunning()) safe->offerTutorialResume();   // dwa okna naraz zaslanialy sie
             }));
     }
 
