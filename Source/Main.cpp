@@ -90,8 +90,8 @@ countries: pl
             if(mode=="przewodnik-start-4") preview.previewTour("start",3,fixture);
             if(mode=="przewodnik-przygotowanie") preview.previewTour("przygotowanie",0,{});
             if(mode=="przewodnik-nagranie") preview.previewTour("nagranie",1,{});
-            if(mode=="przewodnik-montaz") preview.previewTour("montaz",0,fixture);
-            if(mode=="przewodnik-montaz-3") preview.previewTour("montaz",2,fixture);
+            if(mode=="przewodnik-posluchaj") preview.previewTour("posluchaj",0,fixture);
+            if(mode=="przewodnik-posluchaj-3") preview.previewTour("posluchaj",2,fixture);
             if(mode=="przewodnik-miks") preview.previewTour("miks",0,fixture);
             if(mode=="przewodnik-miks-2") preview.previewTour("miks",1,fixture);
             if(mode=="przewodnik-gotowe") preview.previewTour("gotowe",0,fixture);
@@ -99,11 +99,15 @@ countries: pl
             if(mode.startsWith("samouczek-")) preview.previewTutorial(mode.fromFirstOccurrenceOf("samouczek-",false,false),fixture);
             if(mode=="review") preview.previewReview(fixture);
             if(mode=="tor") preview.previewChain(fixture);
-            if(mode=="edit") preview.previewReview(fixture,true);
+            if(mode=="edit") preview.previewReview(fixture,true);   // dawny montaz = "Posluchaj calosci"
             if(mode=="replace") preview.previewReplacementSelection(fixture);
             if(mode=="replace-after") preview.previewReplacementAfter(fixture);
             if(mode=="replace-recording") preview.previewReplacementRecording();
             if(mode=="done") preview.previewReview(fixture,false,true);
+            if(mode=="posluchaj") preview.previewReview(fixture,true);
+            if(mode=="posluchaj-zaznaczenie") preview.previewReplacementSelection(fixture);
+            if(mode=="posluchaj-znaczniki") preview.previewFinalExtra(fixture,true);
+            if(mode=="posluchaj-po-cieciu") preview.previewFinalExtra(fixture,false);
             if(mode=="review-big") { preview.setSize(1600,1200); preview.previewReview(fixture); }
             auto file=juce::File::getCurrentWorkingDirectory().getChildFile(args[1].unquoted());
             file.getParentDirectory().createDirectory();

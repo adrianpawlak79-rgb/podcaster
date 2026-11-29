@@ -30,7 +30,7 @@ Zgłoszenie (issue) z etykietą `gemini`, nadaną przez właściciela repo, uruc
 Cross-kompilacja Linux→Windows: `mingw-toolchain.cmake`.
 
 ## Stan i plan
-- `main` jest aktualny (październik 2026): ekran startowy, przygotowanie z kreatorem sprzętu, nagranie z prompterem (Vosk), pauzą, R i cięciem, odsłuch i montaż, miks z trzema brzmieniami i torem modułów, zapis WAV i MP3, instalator (NSIS), podkład muzyczny (krok 1: muzyka w słuchawkach). Plik `README.md` jest nieaktualny.
+- `main` jest aktualny (październik 2026): ekran startowy, przygotowanie z kreatorem sprzętu, nagranie z prompterem (Vosk), pauzą, R i cięciem, miks z trzema brzmieniami i torem modułów, „Posłuchaj całości” na gotowym miksie (cięcia, poprawki, znaczniki wątpliwości) i zapis WAV i MP3 (4 kroki od 29.11.2026), instalator (NSIS), podkład muzyczny (krok 1: muzyka w słuchawkach). Plik `README.md` jest nieaktualny.
 - Wygląd: specyfikacja „ciemny sprzęt z poświatą” w `Docs/projekt/ciemny-sprzet/`. Paleta w `Source/UiRules.h`, rysowanie w `Source/Look.h`, ramy ekranów w `Source/ScreenFrame.h`.
 - Podkład muzyczny (wątek audio, synchronizacja: `Recorder.h`, `Backing.h`, `DSP/EditedView.h`) robi Claude. Nie zmieniaj tych plików bez uzgodnienia w PR.
 - Prompter: Vosk (słownik ograniczony do słów skryptu), licznik sylab jako rezerwa, tylko do 6 s po ostatnim rozpoznanym słowie.
@@ -39,4 +39,4 @@ Cross-kompilacja Linux→Windows: `mingw-toolchain.cmake`.
 Pliki z końcówkami CRLF zostają w CRLF (m.in. `Source/MainComponent.h`, `Source/PrompterComponent.h`, `Source/ReviewComponent.h`, `Source/Main.cpp`, `CMakeLists.txt`). Nie zmieniaj końcówek całego pliku przy małej zmianie.
 
 ## Podgląd ekranów bez mikrofonu
-`"Zielone swiatlo" --preview-ui plik.png <tryb> [nagranie.wav]`. Tryby: `witaj`, `settings`, `wizard`, `prompter`, `prompter-rec`, `prompter-znaczki`, `prompter-wskazanie`, `review`, `review-ciecia`, `edit`, `tor`, `done`, `pomoc`, `pomoc-skroty`, `pomoc-awaria`, `powitanie`, `przewodnik-start`, `przewodnik-przygotowanie`, `przewodnik-nagranie`, `przewodnik-montaz`, `przewodnik-miks`, `przewodnik-gotowe`; dopisek `-small` daje okno 960×640. Zmiany wyglądu pokazuj w PR zrzutami w obu rozmiarach.
+`"Zielone swiatlo" --preview-ui plik.png <tryb> [nagranie.wav]`. Tryby: `witaj`, `settings`, `wizard`, `prompter`, `prompter-rec`, `prompter-znaczki`, `prompter-wskazanie`, `review` (Miks), `review-ciecia` (powtórki po R po awarii), `posluchaj`, `posluchaj-zaznaczenie`, `posluchaj-znaczniki`, `posluchaj-po-cieciu`, `tor`, `done` (po zapisie), `pomoc`, `pomoc-skroty`, `pomoc-awaria`, `powitanie`, `przewodnik-start`, `przewodnik-przygotowanie`, `przewodnik-nagranie`, `przewodnik-miks`, `przewodnik-posluchaj`, `przewodnik-gotowe`; dopisek `-small` daje okno 960×640. Zmiany wyglądu pokazuj w PR zrzutami w obu rozmiarach.

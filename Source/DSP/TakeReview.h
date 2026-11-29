@@ -320,14 +320,18 @@ public:
     }
 
     //==========================================================================
-    void setTake (std::vector<float> raw, double sampleRate, std::vector<tw::Event> events)
+    /** keepDecision: to samo nagranie po zmianie (poprawka fragmentu) — miks
+        calosci (run z reuseDecision) dostanie decyzje, ktora czlowiek juz
+        uslyszal i zaakceptowal, zamiast sluchac od nowa. */
+    void setTake (std::vector<float> raw, double sampleRate, std::vector<tw::Event> events,
+                  bool keepDecision = false)
     {
         before = std::move (raw);
         sr     = sampleRate;
         marks  = std::move (events);
 
         mixed.clear();
-        decided = false; preview = false;
+        decided = keepDecision && decided; preview = false;
         lines.clear();
         troubles.clear();
         redos.clear();
@@ -337,6 +341,21 @@ public:
 
         silentPart = digitalSilenceRatio (before, sr);
 
+        groupTroubles();
+    }
+
+    /** Ciecie na ekranie "Posluchaj calosci": nowe surowe i gotowy miks,
+        pociete tak samo (Tests/ciecie-miksu-test.cpp: ciecie gotowego miksu
+        z przenikaniem 10 ms rozni sie od miksu pocietego nagrania o mniej
+        niz 0,1 LU). Decyzja, raport i zdania zostaja; os czasu liczy sie od
+        nowa ze zdarzen pocietego nagrania. */
+    void editMixed (std::vector<float> raw, std::vector<float> mix, std::vector<tw::Event> events)
+    {
+        if (st.load() != Stage::Ready || raw.size() != mix.size()) return;
+        before = std::move (raw);
+        mixed  = std::move (mix);
+        marks  = std::move (events);
+        silentPart = digitalSilenceRatio (before, sr);
         groupTroubles();
     }
 
@@ -470,6 +489,8 @@ public:
     double seconds() const noexcept { return sr > 0.0 ? before.size() / sr : 0.0; }
 
     const std::vector<Trouble>& timeline() const noexcept { return troubles; }
+    /** Zdarzenia, z ktorych powstala os (ciecie na ekranie "Posluchaj calosci" je przelicza). */
+    const std::vector<tw::Event>& events() const noexcept { return marks; }
     const std::vector<Redo>&    toRedo()   const noexcept { return redos; }
 
     const mix::Decision&   whatIDecided() const noexcept { return decision; }

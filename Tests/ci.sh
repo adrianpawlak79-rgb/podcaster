@@ -91,6 +91,8 @@ TESTY=(
   "ai-tlo-test /tmp/mowa/mowa-klatt.wav /tmp/mowa/telewizor.wav"
   "podklad-ogon-test"
   "przester-test /tmp/mowa.wav"
+  "ciecie-miksu-test /tmp/mowa/mowa-czysta.wav"
+  "watpliwosci-test"
   "id3-test t2.wav"
   "samouczek-test"
 )
