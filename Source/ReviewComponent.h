@@ -61,6 +61,8 @@
 #include "Trace.h"
 #include "DSP/BackingEdit.h"
 #include "DSP/Mix/MusicBed.h"
+#include "DSP/Doubts.h"
+#include "DSP/LineLog.h"
 #include <limits>
 #include <memory>
 #include <regex>
@@ -208,12 +210,17 @@ public:
     std::function<void(double, double, const std::vector<float>&, double)> onReplaceSelection;
     std::function<void()> onUndoReplacement;
     void setReplacementUndoAvailable (bool available) { replacementUndoAvailable = available; updateMontageButtons(); resized(); repaint(); }
+    /** Po poprawce: dwa szwy jako znaczniki watpliwosci na fali (pomaranczowe). */
     void showReplacementSeams (double from, double to)
     {
         replacementSeams = { juce::jmax (0.0, from), juce::jmax (from, to) };
-        assessment.setText (PL ("Po poprawce zaznaczyłem dwa nowe szwy. Odsłuchaj je przyciskiem „Następne miejsce” albo klawiszem N."), false);
+        rebuildDoubts();
         updateMontageButtons(); repaint();
     }
+    /** Nastepne wczytanie to nagranie po poprawce fragmentu (albo powrot z niej):
+        bez przycinania ciszy, miks calosci w tle z ta sama decyzja, potem
+        "Posluchaj calosci". */
+    void expectReplacementReload() { replacementReload = true; }
     /** Przejście do przygotowania z paska kroków; bieżący montaż zostaje w pamięci. */
     std::function<void()> onGoToPreparation;
     /** Powrót do istniejącego ekranu startowego z paska workflow. */
@@ -223,7 +230,7 @@ public:
     /** Przelacznik "Asystent" obok Pomocy: Main zapamietuje wybor i pilnuje reszty ekranow. */
     std::function<void (bool on)> onToggleAssistant;
     void setAssistantOn (bool on) { assistToggle.setOn (on); }
-    /** Pomoc: numer kroku programu (3 montaz, 4 miks, 5 gotowe) — okno pomocy otwiera sie na nim. */
+    /** Pomoc: numer kroku programu (3 miks, 4 posluchaj calosci, 5 po zapisie) — okno pomocy otwiera sie na nim. */
     std::function<void (int flowStep)> onOpenHelp;
     /** Autor odcinkow z Ustawien (tag ID3 w MP3); brak = puste pole autora. */
     std::function<juce::String()> authorProvider;
@@ -304,19 +311,34 @@ public:
         addChildComponent (duckButton);
         updateMusicButtons();
 
-        saveButton.setButtonText (PL ("Zapisz miks"));
-        saveButton.onClick = [this] { if (editMode) goToMix(); else if (review.isPreview()) acceptPreview(); else save(); };
+        saveButton.setButtonText (PL ("Akceptuję — miksuj całość"));
+        saveButton.onClick = [this] {
+            if (finalMode) save();
+            else if (editMode) goToMix();
+            else if (review.isPreview()) acceptPreview();
+            else enterFinal();
+        };
         addAndMakeVisible (saveButton);
 
-        backButton.setButtonText (PL ("Popraw fragment"));
-        backButton.onClick = [this] {
-            if (job != nullptr || ! editMode) return;
-            correctionSelectionMode = ! correctionSelectionMode;
-            middleMode = correctionSelectionMode;
-            updateSelectionPrompt();
-            resized(); repaint();
-        };
-        addAndMakeVisible (backButton);
+        // "Posluchaj zaznaczenia": od poczatku do konca zaznaczenia, potem stop
+        listenSelButton.setButtonText (PL ("Posłuchaj zaznaczenia"));
+        listenSelButton.onClick = [this] { if (hasSelection()) playRange (cutFrom, cutTo); };
+        addChildComponent (listenSelButton);
+        // Podejrzane miejsca: po kolei, 2 s przed i 2 s po (Doubts.h)
+        doubtsButton.onClick = [this] { nextDoubt(); };
+        addChildComponent (doubtsButton);
+        keepButton.setButtonText (PL ("Zostaw"));
+        keepButton.setTooltip (PL ("To miejsce jest w porządku — przejdź do następnego"));
+        keepButton.onClick = [this] { keepDoubt(); };
+        addChildComponent (keepButton);
+        trimUndoButton.setButtonText (PL ("Cofnij"));
+        trimUndoButton.setTooltip (PL ("Przywróć ciszę na początku i końcu (miks policzy się od nowa)"));
+        trimUndoButton.onClick = [this] { undoEdgeTrim(); };
+        addChildComponent (trimUndoButton);
+        doubtCutButton.onClick = [this] { cutSelection(); };
+        doubtFixButton.onClick = [this] { recordCorrection(); };
+        doubtFixButton.setButtonText (PL ("Nagraj poprawkę"));
+        addChildComponent (doubtCutButton); addChildComponent (doubtFixButton);
 
         savedPath.setJustification (juce::Justification::centred);
 
@@ -354,28 +376,31 @@ public:
         addAndMakeVisible (assessment);
         // Miks na koncu (ustalone 13.10, ZADANIA zad. 11): najpierw odsluch i montaz
         // SUROWEGO nagrania, potem raz liczony miks z wyborem brzmienia, potem zapis.
+        // Cztery kroki (decyzja 29.11, Docs/zespol/decyzje/montaz.md): osobny
+        // krok montazu zniknal — odsluch calosci, ciecia i zapis sa na gotowym miksie.
         flow.setSteps ({ PL("Ekran startowy"), PL("Przygotowanie"), PL("Nagranie"),
-                         PL("Odsłuch i montaż"), PL("Miks"), PL("Gotowe") });
+                         PL("Miks"), PL("Posłuchaj całości") });
         flow.setTileMode();
         flow.canClickStep = [this] (int step)
         {
             if (isThreadRunning() || job != nullptr) return false;
-            if (step == 0 || step == 1) return true;
-            if (step == 3) return ! editMode;
-            if (step == 4) return doneMode && review.stage() == zs::TakeReview::Stage::Ready;
+            if (step == 0 || step == 1 || step == 2) return true;
+            if (step == 3) return (finalMode || doneMode) && review.stage() == zs::TakeReview::Stage::Ready;
+            if (step == 4) return ! finalMode && review.stage() == zs::TakeReview::Stage::Ready && (doneMode || ! review.isPreview());
             return false;
         };
         flow.onStepClick = [this] (int step)
         {
             if (step == 0) { if (onGoToStart) onGoToStart(); }
             else if (step == 1) { if (onGoToPreparation) onGoToPreparation(); }
-            else if (step == 3) setEditMode (true);
-            else if (step == 4) setEditMode (false);
+            else if (step == 2) askBackToRecording();
+            else if (step == 3) goToMix();
+            else if (step == 4) enterFinal();
         };
         addAndMakeVisible (flow);
 
-        editToggle.setButtonText(PL("← Wróć do montażu"));
-        editToggle.onClick=[this] { setEditMode (true); };
+        editToggle.setButtonText(PL("← Wróć do nagrania"));
+        editToggle.onClick=[this] { askBackToRecording(); };
         detailsToggle.setButtonText(PL("Zaawansowane ustawienia"));
         detailsToggle.onClick=[this] { detailsMode=!detailsMode;resized();repaint(); };
         // Tor miksu: kazda zmiana to miks od nowa w tle, jak zmiana brzmienia.
@@ -395,16 +420,6 @@ public:
         chainPort.setViewedComponent (&chainView, false);
         chainPort.setScrollBarsShown (true, false);
         addChildComponent (chainPort);
-        nextButton.setButtonText(PL("Następne miejsce")); zs::Look::setKey(nextButton,"N");
-        nextButton.onClick=[this] { nextTrouble(); };
-        // z podkladem: w montazu do wyboru sam glos albo glos z muzyka (Adrian 25.10)
-        withMusicButton.setWantsKeyboardFocus (false);
-        withMusicButton.onClick = [this] {
-            editWithMusic = ! editWithMusic;
-            const double at = player.positionSec(); const bool was = player.isPlaying();
-            player.pause(); setRawMaterial(); player.seekSec (at); if (was) player.play();
-        };
-        addChildComponent (withMusicButton);
         // Powiekszenie fali: wokol igly (kolko myszy — wokol kursora).
         zoomIn.setButtonText ("+"); zoomOut.setButtonText (PL ("−")); zoomAllButton.setButtonText (PL ("Całość"));
         zoomIn.setTooltip (PL ("Powiększ falę (kółko myszy albo +)"));
@@ -415,67 +430,32 @@ public:
         zoomAllButton.onClick = [this] { zoomAll(); };
         for (auto* b : { &zoomIn, &zoomOut, &zoomAllButton }) { b->setWantsKeyboardFocus (false); addChildComponent (b); }
         addChildComponent (jobShield);
-        for(auto* b:{&editToggle,&detailsToggle,&nextButton})addAndMakeVisible(b);
-        markStart.setButtonText(PL("Początek cięcia"));
-        markEnd.setButtonText(PL("Koniec cięcia"));
-        cutButton.setButtonText(PL("Wytnij zaznaczenie"));
-        undoButton.setButtonText(PL("Cofnij cięcie"));
+        for(auto* b:{&editToggle,&detailsToggle})addAndMakeVisible(b);
+        cutButton.setButtonText(PL("Wytnij"));
+        undoButton.setButtonText(PL("Cofnij"));
         replaceButton.setButtonText (PL("Nagraj poprawkę"));
-        replaceButton.setTooltip (PL("Nagraj poprawkę wybranego fragmentu. Zaznacz go na fali."));
-        replaceButton.onClick = [this] {
-            if (! canEdit() || cutFrom < 0.0 || cutTo <= cutFrom || ! onReplaceSelection) return;
-            player.pause();
-            onReplaceSelection (cutFrom, cutTo, review.rawAudio(), sr);
-        };
-        markStart.onClick=[this] { if(canEdit()) { player.pause(); cutFrom=player.positionSec(); updateSelection(); } };
-        markEnd.onClick=[this] { if(canEdit()) { player.pause(); cutTo=player.positionSec(); updateSelection(); } };
-        cutButton.onClick=[this] {
-            if(!canEdit())return;
-            if(!(cutFrom>=0 && cutTo>cutFrom && cutTo-cutFrom<review.seconds())) {
-                note=PL("Wskaż początek, potem późniejszy koniec cięcia na osi czasu.");repaint();return;
-            }
-            ++activity.cuts;
-            const double from=cutFrom,to=cutTo,rate=sr;
-            const bool mute=withMusic;
-            restartEdit([this,from,to,rate,mute](std::vector<float>& out) {
-                // z podkladem nie usuwamy czasu, tylko wyciszamy: muzyka jest
-                // nieruszalna, glos po cieciu zostaje w swoim takcie (25.10)
-                if(mute) { auto a=review.rawAudio(); if(!tw::BackingEdit::muteRange(a,rate,from,to)) return false; out=std::move(a); return true; }
-                std::vector<float> edited;
-                if(!zs::cutRange(review.rawAudio(),rate,from,to,edited)) return false;
-                out=std::move(edited); return true;
-            }, true);
-        };
+        replaceButton.setTooltip (PL("Nagraj zaznaczony fragment jeszcze raz. Potem miks całości policzy się od nowa."));
+        replaceButton.onClick = [this] { recordCorrection(); };
+        cutButton.onClick=[this] { cutSelection(); };
         undoButton.onClick=[this] {
-            if (! canEdit()) return;
+            if (! mixReady() || ! finalMode) return;
+            if (! undoStack.empty()) { undoCut(); return; }
             if (replacementUndoAvailable && onUndoReplacement) { onUndoReplacement(); return; }
-            if (undoAudio.empty()) return;
-            auto back=std::make_shared<std::vector<float>>(std::move(undoAudio)); undoAudio.clear();
-            restartEdit([back](std::vector<float>& out) { out=std::move(*back); return true; }, false);
         };
-        for(auto* b:{&markStart,&markEnd,&cutButton,&undoButton,&replaceButton}) addAndMakeVisible(b);
+        for(auto* b:{&cutButton,&undoButton,&replaceButton}) addChildComponent(b);
         selection.setColour(juce::Label::textColourId,Ink::textNext());
-        selection.setText(PL("Przeciągnij po fali, aby zaznaczyć miejsce do zmiany. Oryginał zostaje na dysku."),juce::dontSendNotification);
+        selection.setText(PL("Zaznacz fragment na fali (przeciągnij), żeby go wyciąć albo nagrać jeszcze raz."),juce::dontSendNotification);
         // Gdzie jest plik: pytanie, ktore padlo przy pierwszym prawdziwym
         // nagraniu ("nie wiem, gdzie mi sie zapisala sesja").
         folderButton.setButtonText (PL("Pokaż w folderze"));
         folderButton.onClick = [this] { (doneMode ? saved : (saved.existsAsFile() ? saved : file)).revealToUser(); };
         addAndMakeVisible (folderButton);
-        doneEditButton.setButtonText (PL("← Wróć do miksu"));
-        doneEditButton.onClick = [this] { setEditMode (false); };
-        newTakeButton.setButtonText (PL("Popraw fragment"));
-        newTakeButton.setTooltip (PL ("Pokaż pełną falę i wybierz miejsce do nagrania poprawki."));
-        newTakeButton.onClick = [this] {
-            if (job != nullptr) return;
-            setEditMode (true);
-            correctionSelectionMode = true;
-            middleMode = true;
-            updateSelectionPrompt();
-            resized(); repaint();
-        };
+        doneEditButton.setButtonText (PL("← Wróć do odsłuchu"));
+        doneEditButton.setTooltip (PL ("Posłuchaj całości jeszcze raz, wytnij albo popraw fragment i zapisz ponownie."));
+        doneEditButton.onClick = [this] { enterFinal(); };
         // Nowe nagranie tego samego projektu (ten sam tekst i podklad) — wraca
-        // na ekran nagrywania jak przed #142 (QA B1). Poprawka fragmentu to
-        // osobna droga ("Popraw fragment").
+        // na ekran nagrywania jak przed #142 (QA B1). Poprawka fragmentu jest
+        // na ekranie "Posluchaj calosci" ("Nagraj poprawke").
         retakeButton.setButtonText (PL("Nagraj od nowa"));
         retakeButton.setTooltip (PL("Nowe nagranie tego samego projektu (ten sam tekst i podkład). Obecne nagranie zostaje na dysku."));
         retakeButton.onClick = [this] { if (job == nullptr && onClose) onClose(); };
@@ -483,7 +463,7 @@ public:
         newProjectButton.setButtonText (PL("Nowy projekt"));
         newProjectButton.setTooltip (PL("Ekran startowy: inna nazwa, inny rodzaj nagrania. Ten projekt zostaje na dysku."));
         newProjectButton.onClick = [this] { if (job == nullptr && onNewProject) onNewProject(); };
-        addAndMakeVisible (doneEditButton); addAndMakeVisible (newTakeButton); addChildComponent (newProjectButton);
+        addAndMakeVisible (doneEditButton); addChildComponent (newProjectButton);
         profileButton.onClick = [this] { rememberProfile(); };
         addAndMakeVisible (profileButton);
         for (auto* editor : { &savedPath, &savedName }) {
@@ -497,27 +477,16 @@ public:
             editor->setIndents (0, 0);                      // rowno z etykietami nad nim
             addAndMakeVisible (*editor);
         }
-        addAndMakeVisible(selection);
-        middleToggle.setButtonText (PL("Zaznacz fragment do zmiany"));
-        middleToggle.onClick = [this] { middleMode = ! middleMode; updateSelectionPrompt(); resized(); repaint(); };
-        addAndMakeVisible (middleToggle);
-        for (auto* slider : { &trimStart, &trimEnd }) {
-            slider->setSliderStyle (juce::Slider::LinearHorizontal);
-            slider->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-            slider->setColour (juce::Slider::thumbColourId, Ink::accent());
-            slider->setColour (juce::Slider::trackColourId, Ink::accent());
-            addAndMakeVisible (slider);
-        }
-        trimStart.setName (PL("Początek")); trimEnd.setName (PL("Koniec"));
-        trimStart.changed = [this] { constrainTrim (true); };
-        trimEnd.changed = [this] { constrainTrim (false); };
-        startHandle.move = [this] (double t) { trimStart.setValue (t); };
-        endHandle.move = [this] (double t) { trimEnd.setValue (t); };
-        startHandle.step = [this] (double d) { trimStart.setValue (trimStart.getValue() + d); };
-        endHandle.step = [this] (double d) { trimEnd.setValue (trimEnd.getValue() + d); };
-        startHandle.setName (PL("Początek wybranego fragmentu"));
-        endHandle.setName (PL("Koniec wybranego fragmentu"));
-        addAndMakeVisible (startHandle); addAndMakeVisible (endHandle);
+        addChildComponent(selection);
+        // Dwa niebieskie uchwyty na krawedziach zaznaczenia (poprawiane mysza
+        // albo strzalkami, gdy maja fokus).
+        startHandle.move = [this] (double t) { moveSelectionEdge (true, t); };
+        endHandle.move = [this] (double t) { moveSelectionEdge (false, t); };
+        startHandle.step = [this] (double d) { moveSelectionEdge (true, cutFrom + d); };
+        endHandle.step = [this] (double d) { moveSelectionEdge (false, cutTo + d); };
+        startHandle.setName (PL("Początek zaznaczenia"));
+        endHandle.setName (PL("Koniec zaznaczenia"));
+        addChildComponent (startHandle); addChildComponent (endHandle);
         addChildComponent(cutPanel);
         cutPanel.onError = [this](const juce::String& error) { note=error; repaint(); };
         cutPanel.onListen = [this](double from, double to) { listenCut(from,to); };
@@ -574,20 +543,25 @@ public:
         player.clear();
         recorder.attachPlayer (nullptr);
 
-        undoAudio.clear(); replacementUndoAvailable = false; replacementSeams.clear(); cutFrom=cutTo=-1;editMode=detailsMode=middleMode=correctionSelectionMode=doneMode=false;
+        const bool afterReplacement = std::exchange (replacementReload, false);
+        previewSync = waitForIt;
+        undoStack.clear(); editLog.clear(); untrimmed.clear(); trimHead = trimTail = 0.0; cutsDone = 0; cutSecDone = 0.0;
+        replacementUndoAvailable = false; replacementSeams.clear(); cutFrom=cutTo=-1;editMode=detailsMode=finalMode=doneMode=false;
+        doubts.clear(); doubtIndex = -1; hoverDoubt = -1; keptDoubts.clear(); thenFinal = false; finalHint.clear();
         words.clear(); assessment.clear(); reviewSummary.clear(); resized();
-        for (auto* b : std::initializer_list<juce::Button*> { &playButton, &abButton, &saveButton, &editToggle, &nextButton,
-                         &markStart, &markEnd, &cutButton, &undoButton }) b->setEnabled (false);
+        for (auto* b : std::initializer_list<juce::Button*> { &playButton, &abButton, &saveButton, &editToggle,
+                         &cutButton, &undoButton }) b->setEnabled (false);
         cutPanel.load(wavFile, {}, 48000);
         file  = wavFile;
         musicFile = zs::BackingTrack::musicFor (wavFile);
         withMusic = musicFile != juce::File();
         music = {}; bed = {}; bedRaw = {}; musicEnv = {}; musicProblem.clear();
         musicLufs = std::numeric_limits<double>::quiet_NaN(); queuedStyle = -1;
-        cutButton.setButtonText (withMusic ? PL("Wycisz zaznaczenie") : PL("Wytnij zaznaczenie"));
-        middleToggle.setButtonText (withMusic ? PL("Wycisz fragment ze środka") : PL("Wytnij fragment ze środka"));
-        selection.setText (PL("Przeciągnij po fali, aby zaznaczyć miejsce do zmiany. Oryginał zostaje na dysku."),
-                           juce::dontSendNotification);
+        cutButton.setButtonText (withMusic ? PL("Wycisz") : PL("Wytnij"));
+        cutButton.setTooltip (withMusic ? PL("Wycisz zaznaczony głos (muzyka gra dalej, długość bez zmian) — Delete")
+                                        : PL("Wytnij zaznaczony fragment z odcinka — Delete"));
+        lampMarks = zs::doubt::lampFromText (lampFile (wavFile).loadFileAsString().toStdString());
+        updateSelection();
         saved = juce::File(); savedMp3 = juce::File();
         folderButton.setTooltip ({});
         note.clear();
@@ -595,11 +569,11 @@ public:
         // moze pokazywac poprzedniego nagrania pod napisem "wczytuje"
         review.setTake ({}, 48000.0, {});
         beforeEnv = {}; afterEnv = {};
-        editMode = ! waitForIt;         // pod napisem "wczytuje" krok montazu, nie miksu
         resized();
 
         // Odczyt i przesluchanie w tle: godzina nagrania to ok. minuty pracy.
-        struct Out { juce::String error; std::vector<float> mono; double rate = 48000.0;
+        struct Out { juce::String error; std::vector<float> mono, untrimmed; double rate = 48000.0;
+                     double head = 0.0, tail = 0.0;   ///< przycieta cisza (s)
                      std::vector<tw::Event> events; zs::Envelope env;
                      zs::BackingTrack music; juce::String musicError; };
         auto out = std::make_shared<Out>();
@@ -611,7 +585,7 @@ public:
             expect = (double) reader->lengthInSamples / reader->sampleRate;
 
         runJob (PL ("Wczytuję i słucham nagrania…"), zs::ui::review::listenEstimateSec (expect),
-            [out, reader, stop = &jobStop, musicPath = musicFile]
+            [out, reader, stop = &jobStop, musicPath = musicFile, trimEdges = ! afterReplacement]
             {
                 if (reader == nullptr) { out->error = "read"; return; }
                 if (reader->lengthInSamples <= 0 || reader->lengthInSamples > std::numeric_limits<int>::max()
@@ -623,6 +597,24 @@ public:
                 if (! zs::readMono (*reader, (int) reader->lengthInSamples, out->mono, stop)) { out->error = "part"; return; }
                 out->rate = reader->sampleRate;
 
+                // Cisza dluzsza niz 1,5 s na poczatku i koncu znika przed miksem
+                // (decyzja 29.11: przyciecie po miksie nie zmieniloby pomiaru
+                // tla). Z podkladem tylko koniec — poczatek trzyma glos w takcie muzyki.
+                if (trimEdges)
+                {
+                    auto t = zs::doubt::edgeTrim (out->mono, out->rate);
+                    if (musicPath != juce::File()) t.head = 0.0;
+                    const double total = (double) out->mono.size() / out->rate;
+                    if (t.any() && total - t.head - t.tail > 2.0)
+                    {
+                        out->untrimmed = out->mono;
+                        std::vector<float> cut;
+                        if (t.tail > 0.0 && zs::cutRange (out->mono, out->rate, total - t.tail, total, cut)) { out->mono = std::move (cut); out->tail = t.tail; }
+                        if (t.head > 0.0 && zs::cutRange (out->mono, out->rate, 0.0, t.head, cut)) { out->mono = std::move (cut); out->head = t.head; }
+                        if (out->head == 0.0 && out->tail == 0.0) out->untrimmed.clear();
+                    }
+                }
+
                 // Zdarzenia z nagrywania moga sie spoznic albo zgubic, wiec
                 // przesluchujemy plik tym samym wykrywaczem.
                 out->events = zs::TakeReview::listenOffline (out->mono, out->rate, stop);
@@ -633,7 +625,7 @@ public:
                     out->musicError = musicPath.existsAsFile() ? out->music.load (musicPath, out->rate)
                                     : PL ("Nie ma pliku muzyki „") + musicPath.getFileName() + PL ("” — miks bez podkładu.");
             },
-            [this, out, waitForIt, then, name = wavFile.getFileName()]
+            [this, out, waitForIt, then, afterReplacement, name = wavFile.getFileName()]
             {
                 if (out->error.isNotEmpty())
                 {
@@ -650,9 +642,13 @@ public:
                 if (! out->events.empty())
                     note = PL ("Nagranie wczytane z pliku — przesłuchałem je od nowa.");
 
-                review.setTake (std::move (out->mono), sr, std::move (out->events));
+                review.setTake (std::move (out->mono), sr, std::move (out->events), afterReplacement);
                 ++takeVersion; viewLen = 0.0; viewFrom = 0.0;
                 loadedVersion = takeVersion;     // to, co na dysku — nic do stracenia
+                untrimmed = std::move (out->untrimmed); trimHead = out->head; trimTail = out->tail;
+                if (trimTail > 0.0) editLog.push_back ({ review.seconds() + trimHead, review.seconds() + trimHead + trimTail });
+                if (trimHead > 0.0) editLog.push_back ({ 0.0, trimHead });
+                if (! editLog.empty()) ++takeVersion;   // kopia w pamieci rozni sie od pliku
 
                 cutPanel.load(file, review.rawAudio(), sr);
                 beforeEnv = std::move (out->env);
@@ -661,15 +657,30 @@ public:
                 musicProblem = out->musicError;
                 buildMusicEnv();
 
-                // Krok 3: odsluch i montaz na surowym nagraniu. Miks liczy sie dopiero
-                // po "Dalej: miks" — raz, na koncu, a nie po kazdym cieciu.
-                editMode = true;
                 setRawMaterial();
-                resetTrim();
-                assessment.setText (montageSummary(), false);
-                updateMontageButtons();
+                if (trimHead > 0.0 || trimTail > 0.0) note = trimNote();
 
-                if (waitForIt)                  // tylko zrzuty ekranu przy budowaniu
+                if (! cutPanel.empty())
+                {
+                    // Lista "Powtorki po R" tylko po odzysku po awarii albo przy
+                    // wylaczonym samoczynnym cieciu: pytanie przy wejsciu do Miksu.
+                    editMode = true;
+                    assessment.setText (decideSummary(), false);
+                    updateMontageButtons();
+                    if (! waitForIt) askAboutRecoveredCuts();
+                }
+                else if (afterReplacement)
+                {
+                    // poprawka zmienila material: calosc od nowa w tle, ta sama decyzja
+                    acceptingFull = true; thenFinal = true;
+                    finalHint = PL ("Nowy fragment wstawiony. Posłuchaj szwów (pomarańczowe znaczniki).");
+                    note = PL ("Nowy fragment — miksuję całość jeszcze raz (ok. ")
+                         + juce::String (juce::jmax (1, (zs::ui::review::mixEstimateSec (review.seconds()) + 59) / 60)) + PL (" min).");
+                    if (waitForIt) { mixTweaks = tweaks; mixBedParams = bedParams; review.run (wish, mixTweaks, 0.0, true);
+                                     if (hasMusic() && review.mixValid()) renderBed(); adoptResult(); }
+                    else startMix();
+                }
+                else if (waitForIt)             // tylko zrzuty ekranu przy budowaniu
                 {
                     mixTweaks = tweaks;
                     mixBedParams = bedParams;
@@ -677,6 +688,7 @@ public:
                     if (hasMusic() && review.mixValid()) renderBed();
                     adoptResult();
                 }
+                else startMix();                // od razu probka miksu (bez kroku montazu)
 
                 resized();
                 repaint();
@@ -685,16 +697,12 @@ public:
             waitForIt);
     }
 
-    /** true = krok "Odsluch i montaz" (surowe nagranie), false = krok "Miks". */
-    void setEditMode (bool enabled)
+    /** Ekran "Posluchaj calosci" (gotowy miks). Gdy jest dopiero probka —
+        najpierw miks calosci, potem ten ekran. hint: zdanie nad fala. */
+    void showFinal (const juce::String& hint = {})
     {
-        if (! enabled) { goToMix(); return; }
-        if (isThreadRunning() || job != nullptr) return;   // miks albo zapis wlasnie trwa
-        player.pause(); stopSeam();
-        doneMode = false; editMode = true; detailsMode = false;
-        setRawMaterial();
-        assessment.setText (montageSummary(), false);
-        resized(); repaint();
+        if (hint.isNotEmpty()) finalHint = hint;
+        enterFinal();
     }
 
     // Podglad przechodzi ta sama droga zapisu co zwykly przycisk.
@@ -714,15 +722,48 @@ public:
         adoptResult();
         resized(); repaint();
     }
-    void previewDone() { if (! editMode) { previewSave = true; save(); previewSave = false; } }
+    /** --preview-ui: miks calosci od razu (bez watku), potem "Posluchaj calosci". */
+    void previewFinal()
+    {
+        if (editMode || review.stage() != zs::TakeReview::Stage::Ready) return;
+        if (review.isPreview())
+        {
+            mixTweaks = tweaks; mixBedParams = bedParams;
+            review.run (wish, mixTweaks, 0.0, true);
+            if (hasMusic() && review.mixValid()) renderBed();
+            adoptResult();
+        }
+        enterFinal();
+    }
+    void previewDone() { previewFinal(); if (finalMode) { previewSave = true; save(); previewSave = false; } }
     void previewReplacementSelection()
     {
-        if (! editMode || review.seconds() < 2.0) return;
-        correctionSelectionMode = true;
-        middleMode = true;
+        previewFinal();
+        if (! finalMode || review.seconds() < 2.0) return;
         cutFrom = review.seconds() * 0.28;
         cutTo = juce::jmin (review.seconds() * 0.40, cutFrom + 3.0);
         updateSelection(); resized(); repaint();
+    }
+    /** Znaczniki watpliwosci: pierwsze podejrzane miejsce wybrane, jak po "Posluchaj podejrzanych miejsc". */
+    void previewDoubts()
+    {
+        previewFinal();
+        if (! finalMode) return;
+        if (doubts.empty())   // przyklad bez watpliwosci: dwa szwy jak po poprawce
+        { replacementSeams = { review.seconds() * 0.3, review.seconds() * 0.62 }; rebuildDoubts(); }
+        if (! doubts.empty())
+        {
+            openDoubt (0);              // jak po "Posluchaj podejrzanych miejsc": zaznaczenie wokol miejsca
+            player.pause(); stopAt = -1.0;
+        }
+        updateDoubtUi(); resized(); repaint();
+    }
+    /** Po cieciu: jeden fragment wyciety (bez watku). */
+    void previewAfterCut()
+    {
+        previewReplacementSelection();
+        if (! hasSelection()) return;
+        previewSave = true; cutSelection(); previewSave = false;
     }
 
     bool hasTake() const { return review.stage() != zs::TakeReview::Stage::Empty; }
@@ -753,7 +794,8 @@ public:
     /** Czy ekran jest gotowy na przewodnik: nic sie nie liczy (sluchanie, miks, zapis). */
     bool tourReady() const { return editMode ? canEdit() : mixReady(); }
 
-    int flowStepNow() const { return doneMode ? 5 : editMode ? 3 : 4; }
+    /** 3 miks (z pytaniem o powtorki po R), 4 posluchaj calosci, 5 po zapisie. */
+    int flowStepNow() const { return doneMode ? 5 : finalMode ? 4 : 3; }
 
     /** Samouczek (Tutorial.h): liczniki czynnosci czlowieka na tym ekranie.
         Tylko rosna; miksu ani montazu nie zmieniaja. */
@@ -766,10 +808,11 @@ public:
     {
         namespace T = zs::tour;
         if (id == "fala")      return T::rectIn (*this, [this] { return waveArea(); }, {});
-        // najpierw fala (przeciagnij), po zaznaczeniu sam przycisk "Wytnij zaznaczenie"
+        // najpierw fala (przeciagnij), po zaznaczeniu sam przycisk "Wytnij"
         if (id == "ciecie")    return T::rectIn (*this, [this] {
                                    return cutButton.isVisible() && cutButton.isEnabled() ? cutButton.getBounds() : waveArea(); }, {});
         if (id == "dalej" || id == "zapisz") return T::of (saveButton, {});
+        if (id == "podejrzane") return T::of (doubtsButton, {});
         if (id == "przedpo")   return T::of (abButton, {});
         if (id == "brzmienia") return T::both (styleCards[0], styleCards[2], {});
         if (id == "folder")    return T::of (folderButton, {});
@@ -778,7 +821,7 @@ public:
     }
 
     /** Samouczek bez mikrofonu ("Dalej"): to samo, co klikniecie glownego
-        przycisku ("Dalej: miks", "Zapisz miks"), gdy jest dostepny. */
+        przycisku ("Akceptuje — miksuj calosc", "Zapisz odcinek"), gdy jest dostepny. */
     void pressPrimary() { if (saveButton.isVisible() && saveButton.isEnabled() && saveButton.onClick) saveButton.onClick(); }
 
     /** Przewodnik po biezacym ekranie (TourOverlay.h). Elementy ukryte sa pomijane,
@@ -790,18 +833,20 @@ public:
         if (doneMode)
         {
             s.push_back (T::of (folderButton, T::T ("„Pokaż w folderze” otwiera folder z gotowymi plikami WAV i MP3.")));
+            s.push_back (T::of (doneEditButton, T::T ("„Wróć do odsłuchu” — jeszcze coś wyciąć albo poprawić i zapisać ponownie.")));
             s.push_back (T::of (retakeButton, T::T ("„Nagraj od nowa” zaczyna nowe nagranie tego samego projektu. Obecne zostaje na dysku.")));
-            s.push_back (T::of (newTakeButton, T::T ("„Popraw fragment” pozwala nagrać jeszcze raz wybrane miejsce.")));
             s.push_back (T::of (newProjectButton, T::T ("„Nowy projekt” wraca na ekran startowy — kolejny odcinek.")));
         }
-        else if (editMode)
+        else if (finalMode)
         {
             s.push_back (T::rectIn (*this, [this] { return waveArea(); },
-                         T::T ("To jest Twoje nagranie. Kliknij falę, żeby posłuchać od tego miejsca. Przeciągnij po niej, żeby zaznaczyć fragment.")));
-            s.push_back (T::of (playButton, T::T ("Odtwarzanie i pauza. Ten sam skutek ma spacja.")));
-            s.push_back (T::of (cutButton, T::T ("„Wytnij zaznaczenie” usuwa zaznaczony fragment. Pełne nagranie zostaje w folderze „surowe (oryginały)”.")));
-            s.push_back (T::of (backButton, T::T ("„Popraw fragment”: wybierz miejsce i nagraj je jeszcze raz.")));
-            s.push_back (T::of (saveButton, T::T ("Gdy nagranie jest dobre, „Dalej: miks →” — program wyrówna głośność i brzmienie.")));
+                         T::T ("To gotowy odcinek — tak usłyszy go słuchacz. Kliknij falę, żeby posłuchać od tego miejsca. Przeciągnij po niej, żeby zaznaczyć fragment.")));
+            s.push_back (T::rectIn (*this, [this] { return stripArea(); },
+                         T::T ("Kolorowe znaczki to miejsca, gdzie program ma wątpliwości: pomarańczowe — warto posłuchać, czerwone — prawie na pewno problem. Najedź, żeby przeczytać co.")));
+            s.push_back (T::of (doubtsButton, T::T ("„Posłuchaj podejrzanych miejsc” przeskakuje po nich po kolei. Przy każdym: Zostaw, Wytnij albo Nagraj poprawkę.")));
+            s.push_back (T::of (cutButton, T::T ("„Wytnij” usuwa zaznaczony fragment od razu. „Cofnij” go przywraca. Pełne nagranie zostaje w folderze „surowe (oryginały)”.")));
+            s.push_back (T::of (replaceButton, T::T ("„Nagraj poprawkę”: nagrasz zaznaczony fragment jeszcze raz. Potem program zmiksuje całość od nowa.")));
+            s.push_back (T::of (saveButton, T::T ("Wszystko gra? „Zapisz odcinek” zrobi pliki WAV i MP3.")));
         }
         else
         {
@@ -809,7 +854,7 @@ public:
                          T::T ("Trzy brzmienia głosu. Ta sama głośność, więc porównasz je uczciwie. Kliknij, żeby przeliczyć miks.")));
             s.push_back (T::of (abButton, T::T ("Przełącznik „Przed miksem” i „Po miksie” (klawisz Tab): usłyszysz, co zmienił miks.")));
             s.push_back (T::of (detailsToggle, T::T ("Zaawansowane ustawienia — dla ciekawych. Zwykle nie trzeba ich ruszać.")));
-            s.push_back (T::of (saveButton, T::T ("Brzmi dobrze? „Zapisz miks” zrobi pliki WAV i MP3.")));
+            s.push_back (T::of (saveButton, T::T ("Brzmi dobrze? „Akceptuję — miksuj całość”. Potem posłuchasz całego odcinka i go zapiszesz.")));
         }
         return s;
     }
@@ -820,28 +865,26 @@ public:
         const int c = k.getKeyCode();
         if (job != nullptr) return true;      // praca w tle: plik sesji wlasnie sie zmienia
         if (doneMode) {
-            if (c == juce::KeyPress::escapeKey) { setEditMode (false); return true; }
+            if (c == juce::KeyPress::escapeKey) { enterFinal(); return true; }
             return false;
         }
 
         if (cutPanel.isVisible() && cutPanel.keyPressed(k)) return true;
         if (c == juce::KeyPress::spaceKey)     { togglePlay(); return true; }
-        if (c == juce::KeyPress::tabKey)       { if (! editMode) toggleAb(); return true; }
-        // Esc cofa o krok: z miksu do montazu, z wyboru poprawki do montazu,
-        // z montazu do nagrywania (jak przed #142, QA B1).
+        if (c == juce::KeyPress::tabKey)       { if (! editMode && ! finalMode) toggleAb(); return true; }
+        // Esc cofa o krok: z "Posluchaj calosci" do miksu, z miksu do nagrania
+        // — z pytaniem, bo "Nagraj od linii" na skonczonym nagraniu wycina
+        // wszystko od linii do konca (wymaganie Adriana 29.11).
         if (c == juce::KeyPress::escapeKey)
         {
-            if (! editMode) setEditMode (true);
-            else if (correctionSelectionMode) { correctionSelectionMode = middleMode = false; updateSelectionPrompt(); resized(); repaint(); }
-            else if (job == nullptr && onClose) onClose();
+            if (finalMode && hasSelection()) { cutFrom = cutTo = -1; updateSelection(); }
+            else if (finalMode) goToMix();
+            else if (job == nullptr) askBackToRecording();
             return true;
         }
 
-        if (editMode && (c == juce::KeyPress::deleteKey || c == juce::KeyPress::backspaceKey)
-            && cutFrom >= 0 && cutTo > cutFrom && cutButton.onClick) { cutButton.onClick(); return true; }
-        if (editMode && (c == juce::KeyPress::leftKey || c == juce::KeyPress::rightKey)) {
-            trimStart.setValue (trimStart.getValue() + (c == juce::KeyPress::leftKey ? -0.1 : 0.1)); return true;
-        }
+        if (finalMode && (c == juce::KeyPress::deleteKey || c == juce::KeyPress::backspaceKey)
+            && hasSelection()) { cutSelection(); return true; }
         if (c == juce::KeyPress::leftKey)  { player.seekSec (player.positionSec() - 2.0); follow (player.positionSec()); return true; }
         if (c == juce::KeyPress::rightKey) { player.seekSec (player.positionSec() + 2.0); follow (player.positionSec()); return true; }
         if (c == juce::KeyPress::homeKey)  { player.seekSec (0.0); follow (0.0); return true; }
@@ -849,7 +892,7 @@ public:
         // Skok do nastepnego miejsca, ktore wymaga powtorzenia. Gdy jest ich
         // kilka, przeklikanie listy jest tym, co czlowiek i tak zrobi — wiec
         // niech bedzie jeden klawisz, a nie polowanie myszka na paski.
-        if (editMode && canEdit())
+        if (finalMode && mixReady())
         {
             const auto ch = k.getTextCharacter();
             if (ch == '+' || ch == '=') { zoomBy (1.0 / zs::ui::review::zoomStep, player.positionSec()); return true; }
@@ -857,9 +900,9 @@ public:
             if (ch == '0')              { zoomAll(); return true; }
         }
 
-        if (k.getTextCharacter() == 'n' || k.getTextCharacter() == 'N')
+        if (finalMode && (k.getTextCharacter() == 'n' || k.getTextCharacter() == 'N'))
         {
-            nextTrouble();
+            nextDoubt();
             return true;
         }
 
@@ -876,22 +919,28 @@ public:
        poczatku i konca ciecia". Liczby: zs::ui::review::dragRange. */
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (doneMode) return;
+        if (doneMode || editMode) return;
         const auto strip = waveArea();
         dragX0 = -1.0f;
 
-        if (! strip.contains (e.getPosition()) || review.seconds() <= 0.0
-            || ! (editMode ? canEdit() : mixReady()))
+        if (! strip.contains (e.getPosition()) || review.seconds() <= 0.0 || ! mixReady())
             return;
+
+        // klik w znaczek watpliwosci: zdanie, co zauwazono, i odsluch wokol
+        if (finalMode && stripArea().contains (e.getPosition()))
+        {
+            const int i = doubtAt (e.position.x);
+            if (i >= 0) { openDoubt (i); return; }
+        }
 
         const double t = tAt (e.position.x, strip);
 
         stopSeam();
         player.seekSec (t);
 
-        if (editMode)
+        if (finalMode)
         {
-            player.pause();
+            stopAt = -1.0;
             dragX0 = e.position.x;
         }
         else if (! player.isPlaying())
@@ -905,7 +954,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (! editMode || dragX0 < 0.0f || ! canEdit()) return;
+        if (! finalMode || dragX0 < 0.0f || ! mixReady()) return;
 
         const auto strip = waveArea();
         const auto v = view();
@@ -913,22 +962,36 @@ public:
                                                   strip.getWidth(), v.len);
         if (! r.isDrag()) return;
 
+        player.pause();
         cutFrom = v.from + r.from;
-        cutTo   = v.from + r.to;
-
-        if (! middleMode) { middleMode = true; resized(); }
+        cutTo   = juce::jmin (review.seconds(), v.from + r.to);   // ogon muzyki po glosie nie do ciecia
+        if (cutTo <= cutFrom) { cutFrom = cutTo = -1; }
         updateSelection();
+        resized();
     }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
-        // klikniecie bez przeciagniecia w montazu: posluchaj od tego miejsca
-        if (editMode && dragX0 >= 0.0f && std::abs (e.position.x - dragX0) < 4.0f && ! player.isPlaying())
+        // klikniecie bez przeciagniecia: posluchaj od tego miejsca
+        if (finalMode && dragX0 >= 0.0f && std::abs (e.position.x - dragX0) < 4.0f)
         {
-            player.play();
+            if (hasSelection()) { cutFrom = cutTo = -1; updateSelection(); resized(); }
+            if (! player.isPlaying()) player.play();
             ++activity.listens;
         }
         dragX0 = -1.0f;
+    }
+
+    /** Najechanie na znaczek: jedno zdanie, co zauwazono (rysuje drawStrip). */
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        if (! finalMode) return;
+        const int i = stripArea().contains (e.getPosition()) ? doubtAt (e.position.x) : -1;
+        if (i != hoverDoubt) { hoverDoubt = i; repaint(); }
+    }
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (hoverDoubt >= 0 && hoverDoubt != doubtIndex) { hoverDoubt = doubtIndex; repaint(); }
     }
 
     /** Montaz: kolko nad fala powieksza wokol kursora, z Shiftem (albo
@@ -936,7 +999,7 @@ public:
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
         const auto strip = waveArea();
-        if (! editMode || doneMode || ! strip.contains (e.getPosition()) || ! canEdit()) return;
+        if (! finalMode || ! strip.contains (e.getPosition()) || ! mixReady()) return;
         const float dx = e.mods.isShiftDown() ? w.deltaY : w.deltaX;
         if (std::abs (dx) > std::abs (e.mods.isShiftDown() ? 0.0f : w.deltaY))
         {
@@ -950,10 +1013,10 @@ public:
     }
 
     //==========================================================================
-    /* Powiekszenie fali (audyt 14.10). Tylko w montazu — tam sie tnie; miks
-       zawsze pokazuje cale nagranie. viewLen 0 = cale nagranie. */
+    /* Powiekszenie fali (audyt 14.10). Tylko w "Posluchaj calosci" — tam sie
+       tnie; miks zawsze pokazuje cale nagranie. viewLen 0 = cale nagranie. */
     struct View { double from = 0.0, len = 1.0; };
-    /** Os czasu ekranu: w miksie z podkladem do konca podkladu (glos + ogon muzyki, MusicBed::bedLength). */
+    /** Os czasu ekranu: z podkladem do konca podkladu (glos + ogon muzyki, MusicBed::bedLength). */
     double timelineSec() const
     {
         return ! editMode && ! bed.left.empty() && sr > 0.0 ? juce::jmax (review.seconds(), (double) bed.left.size() / sr)
@@ -962,12 +1025,12 @@ public:
     View view() const
     {
         const double total = timelineSec();
-        if (! editMode || total <= 0.0 || viewLen <= 0.0 || viewLen >= total)
+        if (! finalMode || total <= 0.0 || viewLen <= 0.0 || viewLen >= total)
             return { 0.0, juce::jmax (0.001, total) };
         const double len = juce::jlimit (juce::jmin (zs::ui::review::minViewSec, total), total, viewLen);
         return { juce::jlimit (0.0, total - len, viewFrom), len };
     }
-    bool zoomed() const { return view().len < review.seconds() - 1.0e-6; }
+    bool zoomed() const { return view().len < timelineSec() - 1.0e-6; }
     float xAt (double t, juce::Rectangle<int> r) const
     {
         const auto v = view();
@@ -981,8 +1044,8 @@ public:
     /** factor < 1 = blizej; anchor zostaje w tym samym miejscu ekranu. */
     void zoomBy (double factor, double anchor)
     {
-        const double total = review.seconds();
-        if (! editMode || total <= 0.0) return;
+        const double total = timelineSec();
+        if (! finalMode || total <= 0.0) return;
         const auto v = view();
         const double len = juce::jlimit (juce::jmin (zs::ui::review::minViewSec, total), total, v.len * factor);
         const double rel = (anchor - v.from) / v.len;
@@ -995,7 +1058,7 @@ public:
     {
         const auto v = view();
         viewFrom = v.from;
-        if (v.len >= review.seconds() - 1.0e-6) viewLen = 0.0;
+        if (v.len >= timelineSec() - 1.0e-6) viewLen = 0.0;
         resized();      // przyciski i uchwyty (uchwyt poza widokiem znika)
         repaint();
     }
@@ -1018,13 +1081,13 @@ public:
         followPrev = t;
         if (zoomed() && wasIn && t > v.from + v.len) { viewFrom = t - v.len * 0.1; zoomChanged(); followPrev = t; }
     }
-    /** Fala widoku liczona z probek tylko dla tego, co widac. */
+    /** Fala widoku liczona z probek tylko dla tego, co widac (gotowy miks, z podkladem: glos z muzyka). */
     const zs::Envelope& viewEnvelope (int columns)
     {
         const auto v = view();
         if (viewEnvFrom != v.from || viewEnvLen != v.len || viewEnvCols != columns || viewEnvVersion != takeVersion)
         {
-            viewEnv.buildRange (review.rawAudio(), sr, columns, v.from, v.from + v.len);
+            viewEnv.buildRange (finalAudio(), sr, columns, v.from, v.from + v.len);
             viewEnvFrom = v.from; viewEnvLen = v.len; viewEnvCols = columns; viewEnvVersion = takeVersion;
         }
         return viewEnv;
@@ -1132,33 +1195,34 @@ public:
     void resized() override
     {
         jobShield.setBounds (getLocalBounds()); jobShield.toFront (false);
-        cutPanel.setVisible(!doneMode && editMode && !correctionSelectionMode && !cutPanel.empty());   // decyzje po R: w montazu
+        cutPanel.setVisible(!doneMode && !finalMode && editMode && !cutPanel.empty());   // decyzje po R: pytanie przy wejsciu do Miksu
         chainPort.setVisible (false);                           // tylko w szczegolach miksu
         for (auto& b : styleCards) b.setVisible (false);
         for (auto& b : musicLevel) b.setVisible (false);
         duckButton.setVisible (false); defaultsButton.setVisible (false);
-        for (auto* b : { &zoomIn, &zoomOut, &zoomAllButton }) b->setVisible (false);   // tylko w montazu
-        withMusicButton.setVisible (false);
+        for (auto* b : { &zoomIn, &zoomOut, &zoomAllButton }) b->setVisible (false);   // tylko w "Posluchaj calosci"
+        for (auto* c : std::initializer_list<juce::Component*> { &listenSelButton, &doubtsButton, &keepButton, &cutButton, &undoButton,
+                                                                  &replaceButton, &startHandle, &endHandle, &selection, &trimUndoButton }) c->setVisible (false);
         if (doneMode) { layoutDone(); return; }
-        doneEditButton.setVisible (false); newTakeButton.setVisible (false); retakeButton.setVisible (false); profileButton.setVisible (false); newProjectButton.setVisible (false);
+        doneEditButton.setVisible (false); retakeButton.setVisible (false); profileButton.setVisible (false); newProjectButton.setVisible (false);
         savedPath.setVisible (false); savedName.setVisible (false);
         playButton.setVisible (true); abButton.setVisible (true);
         saveButton.setVisible (true); editToggle.setVisible (true);
         zs::Look::setKind (folderButton, zs::ui::ButtonKind::Secondary);
-        replaceButton.setVisible (false);
         if (editMode) { layoutEdit(); return; }
+        if (finalMode) { layoutFinal(); return; }
         namespace L = zs::ui::review;
-        for (auto* c : { static_cast<juce::Component*>(&trimStart), static_cast<juce::Component*>(&trimEnd), static_cast<juce::Component*>(&startHandle), static_cast<juce::Component*>(&endHandle), static_cast<juce::Component*>(&middleToggle) }) c->setVisible (false);
         flow.setBounds (zs::ScreenFrame::stepsArea (getLocalBounds()));
-        flow.setCurrent (4);                         // krok "Miks"
+        flow.setCurrent (3);                         // krok "Miks"
         settingsButton.setBounds (getWidth() - 196, 14, 174, 36);
         settingsButton.setVisible (true);
         helpButton.setBounds (getWidth() - 296, 14, 96, 36);
         helpButton.setVisible (true);
         assistToggle.setBounds (getWidth() - 296 - 8 - zs::AssistantToggle::width, 14, zs::AssistantToggle::width, zs::AssistantToggle::height);
         assistToggle.setVisible (true);
-        nextButton.setVisible(false); backButton.setVisible(false); detailsToggle.setVisible(true);
-        saveButton.setButtonText(review.isPreview() ? PL("Akceptuję — miksuj całość") : PL("Zapisz miks"));
+        detailsToggle.setVisible(true);
+        saveButton.setButtonText(review.isPreview() || review.stage() != zs::TakeReview::Stage::Ready
+                                 ? PL("Akceptuję — miksuj całość") : PL("Dalej: posłuchaj całości →"));
         assessment.setText(reviewSummary, false);
         auto main = zs::ScreenFrame::mainArea (getLocalBounds());
         main.removeFromTop (headH() + waveHeight() + L::strip + 8);
@@ -1214,7 +1278,15 @@ public:
             defaultsButton.setBounds (tools.removeFromLeft (juce::jmin (tools.getWidth(), bf.getStringWidth (defaultsButton.getButtonText()) + 32)));
             defaultsButton.setEnabled (chainView.canReset());
         }
-        tools.removeFromLeft (12); tools.removeFromRight (12); feedbackArea = tools;
+        tools.removeFromLeft (12); tools.removeFromRight (12);
+        // przyciecie ciszy przed miksem: "Cofnij" obok komunikatu
+        if (! untrimmed.empty() && ! detailsMode && tools.getWidth() > 300)
+        {
+            trimUndoButton.setVisible (true);
+            trimUndoButton.setBounds (tools.removeFromRight (96).withSizeKeepingCentre (96, juce::jmin (32, tools.getHeight())));
+            tools.removeFromRight (8);
+        }
+        feedbackArea = tools;
         if (detailsMode) main.removeFromBottom (8);     // kafle nie dochodza do przyciskow
         main.removeFromTop (getHeight() < 720 ? 4 : 8);
         if (detailsMode)
@@ -1241,11 +1313,9 @@ public:
         auto actions = side.removeFromBottom (80);
         saveButton.setBounds (actions.removeFromBottom (36)); actions.removeFromBottom (8);
         editToggle.setBounds (actions.removeFromBottom (36));
-        editToggle.setButtonText (PL("← Wróć do montażu"));
+        editToggle.setButtonText (PL("← Wróć do nagrania"));
         assessment.setVisible (true);
         assessment.setBounds (side);
-        for (auto* b : { &markStart, &markEnd, &cutButton, &undoButton, &replaceButton }) b->setVisible (editMode);
-        selection.setVisible (editMode);
 
     }
 
@@ -1253,12 +1323,13 @@ public:
     {
         if (doneMode) { paintDone (g); return; }
         if (editMode) { paintEdit (g); return; }
+        if (finalMode) { paintFinal (g); return; }
         g.fillAll (Ink::bg());
         zs::ScreenFrame::paint (g, getLocalBounds(), file.getFileNameWithoutExtension(),
-            PL("Spacja — odtwarzanie · Tab — przed / po · Esc — wróć do montażu"));
+            PL("Spacja — odtwarzanie · Tab — przed / po · Esc — wróć do nagrania"));
         auto side = zs::ScreenFrame::sidebar (getLocalBounds());
         zs::ScreenFrame::paintPanel (g, side);
-        auto main = zs::ScreenFrame::paintHead (g, getLocalBounds(), PL("04 / MIKS"), PL("Wybierz brzmienie"), subtitle());
+        auto main = zs::ScreenFrame::paintHead (g, getLocalBounds(), PL("03 / MIKS"), PL("Wybierz brzmienie"), subtitle());
         drawWave (g, main.removeFromTop (waveHeight()));
         drawStrip (g, main.removeFromTop (zs::ui::review::strip));
         if (abButton.isVisible())
@@ -1291,7 +1362,7 @@ private:
         for (auto* child : getChildren()) child->setVisible (false);
         flow.setVisible (true);
         flow.setBounds (zs::ScreenFrame::stepsArea (getLocalBounds()));
-        flow.setCurrent (5);
+        flow.setCurrent (4);
         settingsButton.setBounds (getWidth() - 196, 14, 174, 36);
         settingsButton.setVisible (true);
         helpButton.setBounds (getWidth() - 296, 14, 96, 36);
@@ -1312,15 +1383,14 @@ private:
         side = zs::ScreenFrame::sidebar (getLocalBounds()).reduced (22, 24);
         // w niskim oknie (960x640) nizsze przyciski, zeby "Gotowa glosnosc" sie miescila
         const int bh = doneButtonH(), bg = doneButtonGap();
-        auto actions = side.removeFromBottom (4 * bh + 3 * bg);
+        auto actions = side.removeFromBottom (3 * bh + 2 * bg);
         newProjectButton.setBounds (actions.removeFromBottom (bh)); actions.removeFromBottom (bg);
         retakeButton.setBounds (actions.removeFromBottom (bh)); actions.removeFromBottom (bg);
-        newTakeButton.setBounds (actions.removeFromBottom (bh)); actions.removeFromBottom (bg);
         doneEditButton.setBounds (actions.removeFromBottom (bh));
-        newTakeButton.setVisible (true); retakeButton.setVisible (true); doneEditButton.setVisible (true); newProjectButton.setVisible (true);
+        retakeButton.setVisible (true); doneEditButton.setVisible (true); newProjectButton.setVisible (true);
         // nad nimi: wzorzec brzmienia dla kolejnych odcinkow
         side = zs::ScreenFrame::sidebar (getLocalBounds()).reduced (22, 24);
-        side.removeFromBottom (4 * bh + 3 * bg + bg);
+        side.removeFromBottom (3 * bh + 2 * bg + bg);
         profileButton.setBounds (side.removeFromBottom (bh));
         profileButton.setVisible (true);
         profileButton.setButtonText (profileRemembered ? PL("Brzmienie zapamiętane ✓")
@@ -1342,7 +1412,7 @@ private:
             return { juce::String::fromUTF8 (review.verdictLine().c_str()), false };
         if (savedMp3 == juce::File())
             return { PL("Miks zapisany jako WAV, ale bez MP3. Powód jest niżej."), false };
-        return { PL("Gotowe do publikacji. Posłuchaj jeszcze całości przed wysłaniem."), true };
+        return { PL("Gotowe do publikacji."), true };
     }
     /** Dlaczego nie ma MP3 — jedno zdanie i co z tym zrobic. */
     juce::String mp3ProblemSentence() const
@@ -1387,7 +1457,7 @@ private:
     int doneButtonGap() const { return doneTight() ? 6 : 8; }
     void paintDone (juce::Graphics& g) {
         g.fillAll (Ink::bg());
-        zs::ScreenFrame::paint (g, getLocalBounds(), file.getFileNameWithoutExtension(), PL("Plik zapisany na dysku · Esc — wróć do miksu"));
+        zs::ScreenFrame::paint (g, getLocalBounds(), file.getFileNameWithoutExtension(), PL("Plik zapisany na dysku · Esc — wróć do odsłuchu"));
         auto side = zs::ScreenFrame::sidebar (getLocalBounds());
         zs::ScreenFrame::paintPanel (g, side);
         auto main = doneContent();
@@ -1401,9 +1471,9 @@ private:
         g.setColour (Ink::green()); g.strokePath (check, juce::PathStrokeType (5, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         main.removeFromTop (10);
         g.setColour (Ink::textDim()); g.setFont (juce::Font (zs::type::tiny, juce::Font::bold));
-        g.drawText (PL("05 / GOTOWE"), main.removeFromTop (18), juce::Justification::centred);
+        g.drawText (PL("04 / ZAPISANE"), main.removeFromTop (18), juce::Justification::centred);
         g.setColour (Ink::textNow()); g.setFont (juce::Font (zs::type::title, juce::Font::bold));
-        g.drawText (PL("Nagranie gotowe"), main.removeFromTop (40), juce::Justification::centred);
+        g.drawText (PL("Odcinek zapisany"), main.removeFromTop (40), juce::Justification::centred);
         // Werdykt dla laika: zielone "Gotowe do publikacji" albo pomaranczowe zdanie, co sprawdzic.
         const auto verdict = doneVerdict();
         g.setColour (verdict.good ? Ink::green() : Ink::yellow());
@@ -1425,7 +1495,7 @@ private:
         side.removeFromTop (44 + (tight ? 4 : 14));
         // Zarezerwuj miejsce na profil i trzy przyciski. Bez tego szczegoly
         // pliku schodzily pod akcje w niskim oknie (np. 960x640).
-        side.removeFromBottom (5 * doneButtonH() + 5 * doneButtonGap());
+        side.removeFromBottom (4 * doneButtonH() + 4 * doneButtonGap());
         const auto row = [&] (const juce::String& label, const juce::String& value, int height) {
             auto r = side.removeFromTop (tight ? 38 : height);
             g.setColour (Ink::textDim()); g.drawText (label, r.removeFromTop (tight ? 16 : 18), juce::Justification::centredLeft);
@@ -1455,17 +1525,6 @@ private:
             row (PL("Wzorzec brzmienia"), juce::String::fromUTF8 (wish.profile.label.c_str()), 42);
         }
     }
-    class TrimSlider : public juce::Slider {
-    public:
-        std::function<void()> changed;
-        void valueChanged() override { if(changed)changed(); }
-        bool keyPressed(const juce::KeyPress& k) override {
-            if(k.getKeyCode()==juce::KeyPress::leftKey || k.getKeyCode()==juce::KeyPress::rightKey) {
-                setValue(getValue()+(k.getKeyCode()==juce::KeyPress::leftKey ? -0.1 : 0.1));return true;
-            }
-            return juce::Slider::keyPressed(k);
-        }
-    };
     /** Praca w tle: przezroczysta zaslona nad wszystkim. Lapie mysz i
         klawisze, zeby nic (np. panel decyzji po R, ktory ma wlasny fokus)
         nie zmienialo plikow sesji, ktore watek wlasnie przepisuje (przeglad
@@ -1504,231 +1563,300 @@ private:
             if (step) step (k.getKeyCode()==juce::KeyPress::leftKey ? -0.1 : 0.1); return true;
         }
     };
-    void resetTrim() {
-        const double total = review.seconds();
-        if (total <= 0) return;
-        trimStart.setRange (0, total, 0); trimEnd.setRange (0, total, 0);
-        trimStart.setValue (0, juce::dontSendNotification); trimEnd.setValue (total, juce::dontSendNotification);
-    }
-    void constrainTrim (bool start) {
-        const double gap = juce::jmin (0.1, review.seconds());
-        if (start) trimStart.setValue (juce::jlimit (0.0, juce::jmax(0.0,trimEnd.getValue()-gap), trimStart.getValue()), juce::dontSendNotification);
-        else trimEnd.setValue (juce::jlimit (juce::jmin(review.seconds(),trimStart.getValue()+gap), review.seconds(), trimEnd.getValue()), juce::dontSendNotification);
-        positionHandles(); repaint();
-    }
+    /** Uchwyty zaznaczenia na krawedziach (niebieskie), poza widokiem schowane. */
     void positionHandles() {
         auto axis = waveArea().withHeight (waveHeight());
         const auto v = view();
         for (auto* h : { &startHandle, &endHandle }) { h->axis=axis; h->seconds=v.len; h->from=v.from; }
-        // uchwyt poza powiekszonym widokiem chowamy, zamiast kleic go do krawedzi
         auto place = [&] (TrimHandle& h, double t) {
             const int x = (int) xAt (t, axis);
             h.setBounds (x - 7, axis.getY(), 14, axis.getHeight());
-            h.setVisible (editMode && ! doneMode && cutPanel.empty()
-                          && x >= axis.getX() - 1 && x <= axis.getRight() + 1);
+            h.setVisible (finalMode && hasSelection() && x >= axis.getX() - 1 && x <= axis.getRight() + 1);
         };
-        place (startHandle, trimStart.getValue());
-        place (endHandle, trimEnd.getValue());
+        place (startHandle, cutFrom);
+        place (endHandle, cutTo);
     }
-    /** Krok 3 "Odsluch i montaz": surowe nagranie, bez miksu. Najpierw decyzje
-        po R (gdy sa), potem przyciecie poczatku i konca albo wyciecie srodka. */
-    void layoutEdit() {
-        flow.setBounds (zs::ScreenFrame::stepsArea (getLocalBounds())); flow.setCurrent (3);
+
+    void layoutTopButtons()
+    {
         settingsButton.setBounds (getWidth() - 196, 14, 174, 36);
         settingsButton.setVisible (true);
         helpButton.setBounds (getWidth() - 296, 14, 96, 36);
         helpButton.setVisible (true);
         assistToggle.setBounds (getWidth() - 296 - 8 - zs::AssistantToggle::width, 14, zs::AssistantToggle::width, zs::AssistantToggle::height);
         assistToggle.setVisible (true);
+    }
+
+    /** Powtorki po R po odzysku z awarii (albo przy wylaczonym samoczynnym
+        cieciu): lista decyzji przed miksem. Zwykle nagranie tu nie trafia. */
+    void layoutEdit() {
+        flow.setBounds (zs::ScreenFrame::stepsArea (getLocalBounds())); flow.setCurrent (3);
+        layoutTopButtons();
         namespace L = zs::ui::review;
         abButton.setVisible (false); detailsToggle.setVisible (false); words.setVisible (false);
         auto main = zs::ScreenFrame::mainArea (getLocalBounds()); main.removeFromTop (headH() + waveHeight() + L::strip + 8);
-        const bool decide = ! cutPanel.empty() && ! correctionSelectionMode;
-        for (auto* c : { static_cast<juce::Component*>(&trimStart), static_cast<juce::Component*>(&trimEnd),
-                         static_cast<juce::Component*>(&startHandle), static_cast<juce::Component*>(&endHandle),
-                         static_cast<juce::Component*>(&middleToggle) }) c->setVisible (! decide && ! correctionSelectionMode);
         auto row = main.removeFromTop (36);
-        playButton.setBounds (row.removeFromLeft (112)); row.removeFromLeft (8);
-        // Waskie okno (np. skalowanie 150% w Windows): najpierw znika "Calosc"
-        // (zostaje klawisz 0), potem - i + (zostaje kolko); "Nastepne miejsce"
-        // nie mniejsze niz 220 px, bo napis by sie ucial.
-        const int zoomSmall = 16 + 40 + 6 + 40, zoomFull = zoomSmall + 6 + 80;
-        const bool zoomAll = row.getWidth() >= 260 + zoomFull, zoomPart = ! zoomAll && row.getWidth() >= 220 + zoomSmall;
-        nextButton.setVisible (true);
-        nextButton.setBounds (row.removeFromLeft (zoomAll ? 260 : zoomPart ? juce::jmin (260, row.getWidth() - zoomSmall)
-                                                                         : juce::jmin (260, row.getWidth())));
-        if (zoomAll || zoomPart)
-        {
-            row.removeFromLeft (16);
-            zoomOut.setVisible (true); zoomOut.setBounds (row.removeFromLeft (40)); row.removeFromLeft (6);
-            zoomIn.setVisible (true);  zoomIn.setBounds (row.removeFromLeft (40));
-            if (zoomAll) { row.removeFromLeft (6); zoomAllButton.setVisible (true); zoomAllButton.setBounds (row.removeFromLeft (80)); }
-        }
-        if (hasMusic() && row.getWidth() >= 196)
-        {
-            withMusicButton.setButtonText (editWithMusic ? PL ("Słychać: głos z podkładem") : PL ("Słychać: sam głos"));
-            withMusicButton.setVisible (true); withMusicButton.setBounds (row.removeFromRight (juce::jmin (230, row.getWidth() - 16)));
-        }
-        zoomIn.setEnabled (view().len > juce::jmin (zs::ui::review::minViewSec, review.seconds()) + 1.0e-6);
-        zoomOut.setEnabled (zoomed()); zoomAllButton.setEnabled (zoomed());
+        playButton.setBounds (row.removeFromLeft (112));
         main.removeFromTop (8);
-        if (decide)
-        {
-            // decyzje po R: czasy odnosza sie do pelnego nagrania, wiec najpierw one
-            for (auto* b : { &markStart, &markEnd, &cutButton, &undoButton, &replaceButton }) b->setVisible (false);
-            selection.setVisible (false);
-            feedbackArea = main.removeFromTop (24);
-            cutPanel.setBounds (main); summaryArea = {};
-        }
-        else if (correctionSelectionMode)
-        {
-            for (auto* b : { &markStart, &markEnd, &cutButton, &undoButton }) b->setVisible (false);
-            auto action = main.removeFromTop (38);
-            replaceButton.setButtonText (PL ("Nagraj poprawkę"));
-            replaceButton.setBounds (action.removeFromLeft (juce::jmin (220, action.getWidth())));
-            replaceButton.setVisible (true);
-            selection.setVisible (true);
-            selection.setBounds (main.removeFromTop (28));
-            feedbackArea = main.removeFromTop (24);
-            main.removeFromTop (4);
-            const int noteH = zs::ScreenFrame::wrappedHeight (safeNote(), main.getWidth() - 24, juce::Font (zs::type::small)) + 12;
-            summaryArea = noteH <= main.getHeight() ? main.removeFromTop (noteH) : juce::Rectangle<int>();
-        }
-        else
-        {
-            auto limits = main.removeFromTop (54); auto left = limits.removeFromLeft ((limits.getWidth() - 16) / 2); limits.removeFromLeft (16);
-            trimStart.setBounds (left.withTrimmedTop (22)); trimEnd.setBounds (limits.withTrimmedTop (22));
-            main.removeFromTop (8);
-            middleToggle.setBounds (main.removeFromTop (32).removeFromLeft (juce::jmin (260, main.getWidth())));
-            main.removeFromTop (8);
-            auto cuts = main.removeFromTop (middleMode ? 32 : 0);
-            if (middleMode && getWidth() < 1180)
-            {
-                const int w = (cuts.getWidth() - 16) / 3;
-                juce::TextButton* firstRow[] = { &markStart, &markEnd, &cutButton };
-                for (int i = 0; i < 3; ++i)
-                { firstRow[i]->setBounds (cuts.removeFromLeft (w)); firstRow[i]->setVisible (true); if (i < 2) cuts.removeFromLeft (8); }
-                main.removeFromTop (4);
-                auto second = main.removeFromTop (32); const int half = (second.getWidth() - 8) / 2;
-                replaceButton.setBounds (second.removeFromLeft (half)); second.removeFromLeft (8);
-                undoButton.setBounds (second); replaceButton.setVisible (true); undoButton.setVisible (true);
-            }
-            else if (middleMode)
-            {
-                const int w = (cuts.getWidth() - 32) / 5;
-                juce::TextButton* all[] = { &markStart, &markEnd, &cutButton, &replaceButton, &undoButton };
-                for (int i = 0; i < 5; ++i)
-                { all[i]->setBounds (cuts.removeFromLeft (w)); all[i]->setVisible (true); if (i < 4) cuts.removeFromLeft (8); }
-            }
-            else for (auto* b : { &markStart, &markEnd, &cutButton, &undoButton, &replaceButton }) b->setVisible (false);
-            selection.setVisible (middleMode); selection.setBounds (main.removeFromTop (middleMode ? 24 : 0));
-            feedbackArea = main.removeFromTop (24); main.removeFromTop (4);
-            // cala notka albo zadna — ucieta w polowie wiersza byla nieczytelna (960x640)
-            const int noteH = zs::ScreenFrame::wrappedHeight (safeNote(), main.getWidth() - 24, juce::Font (zs::type::small)) + 12;
-            summaryArea = noteH <= main.getHeight() ? main.removeFromTop (noteH) : juce::Rectangle<int>();
-        }
+        feedbackArea = main.removeFromTop (24);
+        cutPanel.setBounds (main); summaryArea = {};
         auto side = zs::ScreenFrame::sidebar (getLocalBounds()).reduced (22, 24); side.removeFromTop (40);
-        auto actions = side.removeFromBottom (correctionSelectionMode ? 124 : 168);
-        retakeButton.setVisible (! correctionSelectionMode);
-        if (! correctionSelectionMode) { retakeButton.setBounds (actions.removeFromBottom (36)); actions.removeFromBottom (8); }
-        backButton.setVisible (true); backButton.setBounds (actions.removeFromBottom (36)); actions.removeFromBottom (8);
+        auto actions = side.removeFromBottom (124);
+        retakeButton.setVisible (true); retakeButton.setBounds (actions.removeFromBottom (36)); actions.removeFromBottom (8);
         saveButton.setBounds (actions.removeFromBottom (36)); actions.removeFromBottom (8);
         folderButton.setBounds (actions.removeFromBottom (36)); folderButton.setVisible (true);
         editToggle.setVisible (false);
         assessment.setBounds (side); assessment.setVisible (true);
         saveButton.setButtonText (PL("Dalej: miks →"));
-        backButton.setButtonText (correctionSelectionMode ? PL ("← Wróć do montażu") : PL ("Popraw fragment"));
-        positionHandles();
     }
 
-    /** Montaz po ludzku: co jest do sprawdzenia, bez parametrow miksu. */
-    juce::String montageSummary() const
+    juce::String decideSummary() const
     {
-        juce::String t;
-        if (! cutPanel.empty())
-            t << PL("Najpierw powtórki po R: przy każdej posłuchaj połączenia i zdecyduj — zaznacz do wycięcia albo zostaw. ")
-              << PL("Nagranie zmieni się dopiero po „Wytnij zaznaczone”.\n\n");
-        const int marks = (int) review.timeline().size();
-        if (marks == 0) t << PL("Program nie zaznaczył miejsc do sprawdzenia.\n\n");
-        else t << PL("Paski pod falą to miejsca do sprawdzenia (") << marks
-               << PL("). Posłuchaj ich — przycisk „Następne miejsce” albo klawisz N.\n\n");
-        if (! review.toRedo().empty())
-        {
-            t << PL("Do poprawki (miksem tego nie naprawisz)\n");
-            for (const auto& redo : review.toRedo())
-                t << plr::clock (redo.fromSec) << PL("–") << plr::clock (redo.toSec) << "  " << plr::kind (redo.kind) << "\n";
-            t << "\n";
-        }
-        if (withMusic)
-            t << PL("Nagranie z podkładem: muzyka się nie przesuwa, więc zaznaczony fragment i początek przed uchwytem są wyciszane, a nie wycinane. Głos zostaje w rytmie muzyki. Koniec można przyciąć normalnie.\n\n");
-        else
-        t << PL("Możesz przyciąć początek i koniec albo wyciąć fragment ze środka. Oryginał zostaje na dysku.\n\n")
-          << PL("Gdy wszystko gra: „Dalej: miks”. Miks powstanie w następnym kroku. Po zmianie cięć policzy się od nowa.");
-        return t;
+        return PL("Po przerwanym nagraniu zostały powtórki po R. Przy każdej posłuchaj połączenia i zdecyduj — zaznacz do wycięcia albo zostaw. ")
+             + PL("Nagranie zmieni się dopiero po „Wytnij zaznaczone”. Potem program od razu zmiksuje próbkę.");
     }
+
+    /** Pytanie przy wejsciu do Miksu (decyzja 29.11, p. 4): wyciac pewne czy pokazac liste. */
+    void askAboutRecoveredCuts()
+    {
+        auto list = zs::readCutList (file);
+        if (list.empty()) return;
+        int sure = 0;
+        for (const auto& c : list) if (c.sure) ++sure;
+        const int n = (int) list.size(), d = n % 10, dd = n % 100;
+        const juce::String word = n == 1 ? PL ("powtórkę") : (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) ? PL ("powtórki") : PL ("powtórek");
+        juce::AlertWindow::showOkCancelBox (juce::AlertWindow::QuestionIcon, PL ("Powtórki po R"),
+            PL ("Po przerwanym nagraniu znalazłem ") + juce::String (n) + " " + word
+              + (sure > 0 ? PL (" (pewnych: ") + juce::String (sure) + PL ("). Wyciąć pewne? Resztę zostawię w nagraniu.")
+                          : PL (". Żadna nie jest pewna — pokażę listę, żebyś zdecydował.")),
+            sure > 0 ? PL ("Tak, wytnij pewne") : PL ("Pokaż listę"), PL ("Pokaż listę"), this,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<ReviewComponent> (this), sure] (int r)
+            {
+                if (safe == nullptr || r != 1 || sure == 0) return;
+                auto l = zs::readCutList (safe->file);
+                for (auto& c : l) c.state = c.sure ? tw::CutProposal::State::Accepted : tw::CutProposal::State::Rejected;
+                safe->applyProposals (l);
+            }));
+    }
+
     void paintEdit(juce::Graphics& g) {
         g.fillAll(Ink::bg());
         zs::ScreenFrame::paint(g,getLocalBounds(),file.getFileNameWithoutExtension(),
-            correctionSelectionMode ? PL ("Przeciągnij po fali, wybierz „Nagraj poprawkę”, a po nagraniu zdecyduj, czy wstawić poprawkę.")
-            : cutPanel.empty() ? PL("Klik — posłuchaj · przeciągnij — zaznacz · kółko, + − — powiększ · N — następne · Esc — wróć")
-                             : PL("Spacja — połączenie · Enter — zaznacz do wycięcia · Backspace — zostaw · ↑↓ — miejsca · Esc — wróć"));
+            PL("Spacja — połączenie · Enter — zaznacz do wycięcia · Backspace — zostaw · ↑↓ — miejsca · Esc — wróć"));
         auto side=zs::ScreenFrame::sidebar(getLocalBounds());zs::ScreenFrame::paintPanel(g,side);
-        auto main=zs::ScreenFrame::paintHead(g,getLocalBounds(),PL("03 / ODSŁUCH I MONTAŻ"),PL("Posłuchaj i popraw"),subtitle());
-        g.setColour(Ink::textNext());
+        auto main=zs::ScreenFrame::paintHead(g,getLocalBounds(),PL("03 / MIKS"),PL("Najpierw powtórki po R"),subtitle());
         drawWave(g,main.removeFromTop(waveHeight()));
-        drawStrip(g,main.removeFromTop(zs::ui::review::strip));main.removeFromTop(8);
-        main.removeFromTop(44);
-        if(cutPanel.empty() && ! correctionSelectionMode) {
-            auto row=main.removeFromTop(54);auto left=row.removeFromLeft((row.getWidth()-16)/2);row.removeFromLeft(16);
-            // zwykly kolor: czerwony w programie znaczy "blad", a to tylko czasy
-            g.setColour(Ink::textNext());g.setFont(juce::Font(zs::type::small));g.drawText(PL("Początek: ")+juce::String(trimStart.getValue(),1)+" s",left,juce::Justification::topLeft);g.drawText(PL("Koniec: ")+juce::String(trimEnd.getValue(),1)+" s",row,juce::Justification::topLeft);
-        }
-        g.setColour(Ink::textNow());g.setFont(juce::Font(zs::type::heading,juce::Font::bold));g.drawText(PL("Do sprawdzenia"),side.reduced(22,24).removeFromTop(32),juce::Justification::centredLeft);
+        drawStrip(g,main.removeFromTop(zs::ui::review::strip));
+        g.setColour(Ink::textNow());g.setFont(juce::Font(zs::type::heading,juce::Font::bold));g.drawText(PL("Do decyzji"),side.reduced(22,24).removeFromTop(32),juce::Justification::centredLeft);
         g.setFont(juce::Font(zs::type::small));g.setColour(Ink::textNext());g.drawFittedText(note,feedbackArea,juce::Justification::topLeft,2);
-        if(!summaryArea.isEmpty()) {
-            g.setColour(Ink::green().withAlpha(.15f));g.fillRoundedRectangle(summaryArea.toFloat(),4.f);g.setColour(Ink::green());
-            zs::ScreenFrame::wrapped(g,safeNote(),summaryArea.reduced(12,6),juce::Font(zs::type::small),Ink::green(),juce::Justification::centredLeft);
+    }
+
+    //==========================================================================
+    /* "Posluchaj calosci" (krok 4): fala GOTOWEGO miksu, odsluch, zaznaczanie,
+       ciecie (naraz surowe i gotowy miks — Tests/ciecie-miksu-test.cpp),
+       poprawka fragmentu, znaczniki watpliwosci i zapis. */
+    void layoutFinal()
+    {
+        namespace L = zs::ui::review;
+        flow.setBounds (zs::ScreenFrame::stepsArea (getLocalBounds())); flow.setCurrent (4);
+        layoutTopButtons();
+        for (auto* c : std::initializer_list<juce::Component*> { &abButton, &detailsToggle, &words, &editToggle, &assessment, &retakeButton })
+            c->setVisible (false);
+        const bool tight = getHeight() < 720;
+        const int bh = tight ? 32 : 36;
+        auto main = zs::ScreenFrame::mainArea (getLocalBounds());
+        main.removeFromTop (headH() + waveHeight() + L::strip + (tight ? 6 : 8));
+        auto row = main.removeFromTop (bh);
+        playButton.setBounds (row.removeFromLeft (112)); row.removeFromLeft (8);
+        // powiekszenie po prawej: najpierw znika "Calosc" (zostaje klawisz 0)
+        const bool all = row.getWidth() >= 260 + 16 + 40 + 6 + 40 + 6 + 80;
+        if (row.getWidth() >= 200 + 16 + 86)
+        {
+            if (all) { zoomAllButton.setVisible (true); zoomAllButton.setBounds (row.removeFromRight (80)); row.removeFromRight (6); }
+            zoomIn.setVisible (true);  zoomIn.setBounds (row.removeFromRight (40)); row.removeFromRight (6);
+            zoomOut.setVisible (true); zoomOut.setBounds (row.removeFromRight (40)); row.removeFromRight (16);
+        }
+        zoomIn.setEnabled (view().len > juce::jmin (L::minViewSec, timelineSec()) + 1.0e-6);
+        zoomOut.setEnabled (zoomed()); zoomAllButton.setEnabled (zoomed());
+        doubtsButton.setVisible (! doubts.empty());
+        doubtsButton.setBounds (row.removeFromLeft (juce::jmin (320, row.getWidth())));
+        main.removeFromTop (tight ? 6 : 8);
+        {
+            auto r2 = main.removeFromTop (bh);
+            const int w = (r2.getWidth() - 3 * 8) / 4;
+            listenSelButton.setButtonText (w < 170 ? PL ("Posłuchaj") : PL ("Posłuchaj zaznaczenia"));
+            listenSelButton.setTooltip (PL ("Odtwórz zaznaczony fragment"));
+            juce::TextButton* bs[] = { &listenSelButton, &cutButton, &replaceButton, &undoButton };
+            for (int i = 0; i < 4; ++i) { bs[i]->setVisible (true); bs[i]->setBounds (r2.removeFromLeft (w)); if (i < 3) r2.removeFromLeft (8); }
+            replaceButton.setButtonText (w < 150 ? PL ("Popraw") : PL ("Nagraj poprawkę"));
+        }
+        main.removeFromTop (6);
+        selection.setVisible (true); selection.setBounds (main.removeFromTop (24));
+        feedbackArea = main.removeFromTop (juce::jmin (44, main.getHeight()));
+        summaryArea = {};
+
+        // prawy panel: watpliwosci (podsumowanie, biezace miejsce), zapis
+        auto side = zs::ScreenFrame::sidebar (getLocalBounds()).reduced (22, 24);
+        auto actions = side.removeFromBottom (2 * bh + 8);
+        folderButton.setBounds (actions.removeFromBottom (bh)); folderButton.setVisible (true); actions.removeFromBottom (8);
+        zs::Look::setKind (folderButton, zs::ui::ButtonKind::Secondary);
+        saveButton.setBounds (actions); saveButton.setVisible (true);
+        const juce::Font bf (zs::type::body, juce::Font::bold);
+        saveButton.setButtonText (bf.getStringWidth (PL ("Zapisz odcinek (WAV + MP3)")) + 32 <= saveButton.getWidth()
+                                  ? PL ("Zapisz odcinek (WAV + MP3)") : PL ("Zapisz odcinek"));
+        side.removeFromTop (32);
+        doubtSummaryArea = side.removeFromTop (tight ? 46 : 56);
+        side.removeFromTop (tight ? 6 : 10);
+        doubtCard = {};
+        const bool card = doubtIndex >= 0 && doubtIndex < (int) doubts.size();
+        for (auto* b : { &keepButton, &doubtCutButton, &doubtFixButton }) b->setVisible (card);
+        if (card)
+        {
+            auto c = side.removeFromTop (juce::jmin (side.getHeight() - 8, (tight ? 92 : 104) + 2 * bh + 8 + 12));
+            doubtCard = c;
+            c = c.reduced (10, 8);
+            doubtTextArea = c.removeFromTop (c.getHeight() - 2 * bh - 8 - 4);
+            auto b1 = c.removeFromBottom (bh); c.removeFromBottom (8);
+            auto b0 = c.removeFromBottom (bh);
+            const int half = (b0.getWidth() - 8) / 2;
+            keepButton.setBounds (b0.removeFromLeft (half)); b0.removeFromLeft (8);
+            doubtCutButton.setBounds (b0);
+            doubtCutButton.setButtonText (withMusic ? PL ("Wycisz") : PL ("Wytnij"));
+            doubtFixButton.setBounds (b1);
+        }
+        legendArea = side.removeFromBottom (juce::jmin (side.getHeight(), 44));
+        positionHandles();
+        updateMontageButtons();
+    }
+
+    void paintFinal (juce::Graphics& g)
+    {
+        g.fillAll (Ink::bg());
+        zs::ScreenFrame::paint (g, getLocalBounds(), file.getFileNameWithoutExtension(),
+            PL ("Klik — posłuchaj · przeciągnij — zaznacz · Delete — ") + (withMusic ? PL ("wycisz") : PL ("wytnij"))
+            + PL (" · N — podejrzane miejsce · kółko — powiększ · Esc — wróć do miksu"));
+        auto side = zs::ScreenFrame::sidebar (getLocalBounds()); zs::ScreenFrame::paintPanel (g, side);
+        auto main = zs::ScreenFrame::paintHead (g, getLocalBounds(), PL ("04 / POSŁUCHAJ CAŁOŚCI"), PL ("Posłuchaj całości"), subtitle());
+        drawWave (g, main.removeFromTop (waveHeight()));
+        drawStrip (g, main.removeFromTop (zs::ui::review::strip));
+
+        g.setFont (juce::Font (zs::type::small)); g.setColour (Ink::textNext());
+        if (note.isNotEmpty()) g.drawFittedText (note, feedbackArea, juce::Justification::topLeft, 2);
+
+        auto s = side.reduced (22, 24);
+        g.setColour (Ink::textNow()); g.setFont (juce::Font (zs::type::heading, juce::Font::bold));
+        g.drawText (PL ("Wątpliwości"), s.removeFromTop (32), juce::Justification::centredLeft);
+        // podsumowanie u gory: kolor jak lampka
+        const bool any = ! doubts.empty();
+        int reds = 0; for (const auto& d : doubts) if (d.red) ++reds;
+        const auto c = ! any ? Ink::green() : reds > 0 ? Ink::clip() : Ink::yellow();
+        auto sum = doubtSummaryArea;
+        auto dot = sum.removeFromLeft (22).withSizeKeepingCentre (14, 14).withY (sum.getY() + 4).toFloat();
+        g.setColour (c.withAlpha (0.25f)); g.fillEllipse (dot.expanded (4.0f));
+        g.setColour (c); g.fillEllipse (dot);
+        g.setFont (juce::Font (zs::type::body, juce::Font::bold));
+        g.drawFittedText (doubtSummary(), sum.withTrimmedLeft (6), juce::Justification::topLeft, 3);
+
+        if (! doubtCard.isEmpty() && doubtIndex >= 0 && doubtIndex < (int) doubts.size())
+        {
+            const auto& d = doubts[(size_t) doubtIndex];
+            g.setColour (Ink::raised()); g.fillRoundedRectangle (doubtCard.toFloat(), 6.0f);
+            g.setColour (d.red ? Ink::clip() : Ink::yellow()); g.drawRoundedRectangle (doubtCard.toFloat().reduced (0.5f), 6.0f, 1.5f);
+            auto t = doubtTextArea;
+            g.setFont (juce::Font (zs::type::tiny, juce::Font::bold));
+            g.drawText (PL ("MIEJSCE ") + juce::String (doubtIndex + 1) + PL (" Z ") + juce::String ((int) doubts.size())
+                        + "  ·  " + plr::clock (d.from), t.removeFromTop (18), juce::Justification::centredLeft);
+            zs::ScreenFrame::wrapped (g, juce::String::fromUTF8 (d.why.c_str()), t.withTrimmedTop (2), juce::Font (zs::type::small), Ink::textNow());
+        }
+        else if (! doubts.empty() && doubtSummaryArea.getBottom() + 80 < legendArea.getY())
+        {
+            g.setColour (Ink::textNext()); g.setFont (juce::Font (zs::type::small));
+            zs::ScreenFrame::wrapped (g, PL ("Kliknij znacznik pod falą albo „Posłuchaj podejrzanych miejsc”. Przy każdym miejscu zdecydujesz: Zostaw, ")
+                                         + (withMusic ? PL ("Wycisz") : PL ("Wytnij")) + PL (" albo Nagraj poprawkę."),
+                                      juce::Rectangle<int> (s.getX(), doubtSummaryArea.getBottom() + 10, s.getWidth(), 80),
+                                      juce::Font (zs::type::small), Ink::textNext());
+        }
+        // legenda kolorow
+        if (legendArea.getHeight() >= 36)
+        {
+            auto l = legendArea;
+            g.setFont (juce::Font (zs::type::tiny));
+            for (int i = 0; i < 2; ++i)
+            {
+                auto r = l.removeFromTop (18);
+                g.setColour (i == 0 ? Ink::yellow() : Ink::clip());
+                g.fillRoundedRectangle (r.removeFromLeft (10).withSizeKeepingCentre (8, 12).toFloat(), 2.0f);
+                g.setColour (Ink::textDim());
+                g.drawText (i == 0 ? PL ("  wątpliwość — warto posłuchać") : PL ("  prawie pewny problem (przester)"), r, juce::Justification::centredLeft);
+            }
         }
     }
-    // cutRange usuwa zakres: najpierw koniec, potem poczatek, aby czasy
-    // wybranego fragmentu pozostaly w osi pierwotnej kopii. DSP bez zmian.
-    // Eksport czeka na nowy miks; cofanie przywraca cala kopie sprzed ciecia.
-    /** "Dalej: miks": przyciecie poczatku i konca (kopia w pamieci), potem miks
-        liczony raz. Gdy ta sama wersja byla juz zmiksowana tym brzmieniem —
-        bez liczenia od nowa. */
+
+    juce::String doubtSummary() const
+    {
+        if (doubts.empty()) return PL ("Wszystko wygląda dobrze. Posłuchaj całości i zapisz.");
+        const int n = (int) doubts.size(), d = n % 10, dd = n % 100;
+        return PL ("Program ma wątpliwości w ") + juce::String (n)
+             + (n == 1 ? PL (" miejscu.") : (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) ? PL (" miejscach.") : PL (" miejscach."));
+    }
+
+    /** "Dalej" z miksu (albo z decyzji po R): ekran Miks z obecnym miksem
+        albo miks od nowa, gdy material lub brzmienie sie zmienily. */
     void goToMix() {
         if (! canEdit()) return;
         if (! cutPanel.empty()) {
             note = PL("Najpierw zdecyduj o powtórkach po R i kliknij „Wytnij zaznaczone”.");
             if (! editMode) { editMode = true; setRawMaterial(); }
-            assessment.setText (montageSummary(), false); resized();
+            assessment.setText (decideSummary(), false); resized();
             repaint(); return;
         }
-        player.pause(); stopSeam();
-        const double from=trimStart.getValue(),to=trimEnd.getValue(),total=review.seconds(),rate=sr;
-        if (from > 0.0 || to < total) {
-            // przyciecie w tle; po nim ten sam krok jeszcze raz (juz bez przyciecia)
-            const bool mute=withMusic;
-            restartEdit([this,from,to,total,rate,mute](std::vector<float>& out) {
-                std::vector<float> audio=review.rawAudio(), cropped;
-                if(to<total) {if(!zs::cutRange(audio,rate,to,total,cropped))return false;audio=std::move(cropped);}
-                // z podkladem poczatek sie wycisza, nie znika — inaczej caly glos
-                // przesunalby sie wzgledem muzyki
-                if(from>0 && mute) {if(!tw::BackingEdit::muteRange(audio,rate,0,from))return false;}
-                else if(from>0) {if(!zs::cutRange(audio,rate,0,from,cropped))return false;audio=std::move(cropped);}
-                out=std::move(audio); return true;
-            }, true, [this] { goToMix(); },
-               PL("Nie udało się przyciąć początku i końca. Przesuń uchwyty i spróbuj jeszcze raz."));
-            return;
-        }
-        editMode = false; detailsMode = false; doneMode = false;
-        note.clear();   // uwagi z montazu ("Miejsce 3 z 27…") nie dotycza miksu
+        player.pause(); stopSeam(); stopAt = -1.0;
+        editMode = false; detailsMode = false; doneMode = false; finalMode = false;
+        note = trimNote();
+        viewLen = 0.0; viewFrom = 0.0;
         if (mixedVersion == takeVersion && mixedStyle == wish.style && mixedTweaks == tweaks
             && review.stage() == zs::TakeReview::Stage::Ready)
             adoptResult();
         else
             startMix();
         resized(); repaint();
+    }
+
+    /** Krok 4. Gdy jest dopiero probka — najpierw miks calosci (ta sama decyzja). */
+    void enterFinal()
+    {
+        if (job != nullptr || isThreadRunning() || review.stage() != zs::TakeReview::Stage::Ready) return;
+        if (review.isPreview()) { thenFinal = true; acceptPreview(); return; }
+        player.pause(); stopSeam(); stopAt = -1.0;
+        editMode = false; doneMode = false; detailsMode = false; finalMode = true;
+        note = cutsNote();   // uwagi z miksu ("wczytane z pliku", przyciecie) tu nie pasuja
+        viewLen = 0.0; viewFrom = 0.0;
+        setMixMaterial();
+        player.showAfter (true);
+        rebuildDoubts();
+        updateSelection();
+        resized(); repaint();
+        if (isShowing()) grabKeyboardFocus();
+    }
+
+    /** Esc / "← Wroc do nagrania" / kafel Nagranie po zakonczonym nagraniu.
+        "Nagraj od linii" na skonczonym nagraniu wycina wszystko od linii do
+        konca, wiec pytamy, o co chodzi (Adrian 29.11). */
+    void askBackToRecording()
+    {
+        if (job != nullptr || isThreadRunning()) return;
+        player.pause();
+        juce::AlertWindow::showYesNoCancelBox (juce::AlertWindow::QuestionIcon, PL ("Wrócić do nagrania?"),
+            PL ("Chcesz poprawić fragment czy nagrać wszystko od nowa?\n\n")
+            + PL ("„Popraw fragment” — zaznaczysz miejsce na fali i nagrasz tylko je; reszta zostaje.\n")
+            + PL ("„Nagraj od nowa” — nowe nagranie tego projektu; obecne zostaje na dysku."),
+            PL ("Popraw fragment"), PL ("Nagraj od nowa"), PL ("Anuluj"), this,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<ReviewComponent> (this)] (int r)
+            {
+                if (safe == nullptr) return;
+                if (r == 1) safe->showFinal (PL ("Zaznacz fragment i kliknij „Nagraj poprawkę”."));
+                else if (r == 2 && safe->job == nullptr && safe->onClose) safe->onClose();
+            }));
     }
 
     void startMix() {
@@ -1738,24 +1866,15 @@ private:
         busySinceMs = juce::jmax (1u, juce::Time::getMillisecondCounter());
         mixTweaks = tweaks;                     // watek czyta tylko te kopie
         mixBedParams = bedParams;
-        bed = {}; bedRaw = {};
+        bed = {}; bedRaw = {}; bedMono.clear(); bedEnv = {};
         chainView.setBusy (true); defaultsButton.setEnabled (false);
         startThread();
     }
 
-    /** Odsluch surowego nagrania (krok montazu): przed = po = surowe. */
+    /** Odsluch surowego nagrania (decyzje po R, przed miksem). */
     void setRawMaterial() {
         const double rate = recorder.currentSampleRate() > 0 ? recorder.currentSampleRate() : sr;
-        std::vector<float> src;
-        if (editWithMusic && hasMusic())
-        {
-            // glos z muzyka na dlugosci glosu, zeby fala i czas sie zgadzaly
-            if (std::isnan (musicLufs)) musicLufs = mix::MusicBed::lufsOf (music.left, music.right, sr);
-            const auto b = mix::MusicBed::render (review.rawAudio(), music.left, music.right, sr, bedParams, false, musicLufs);
-            src.assign (review.rawAudio().size(), 0.0f);
-            for (size_t i = 0; i < src.size() && i < b.left.size(); ++i) src[i] = 0.5f * (b.left[i] + b.right[i]);
-        }
-        const auto& voice = src.empty() ? review.rawAudio() : src;
+        const auto& voice = review.rawAudio();
         if (std::abs (rate - sr) > 0.1) {
             mix::Resampler convert; convert.prepare ((int) sr, (int) rate, 64);
             std::vector<float> r; convert.render (voice, r);
@@ -1766,19 +1885,40 @@ private:
         playButton.setEnabled (true);
     }
 
-    void updateMontageButtons() {
-        const bool editable = canEdit();
-        playButton.setEnabled (editable);
-        trimStart.setEnabled(editable);trimEnd.setEnabled(editable);startHandle.setEnabled(editable);endHandle.setEnabled(editable);
-        markStart.setEnabled(editable);markEnd.setEnabled(editable);
-        cutButton.setEnabled(editable && cutFrom>=0 && cutTo>cutFrom);
-        replaceButton.setEnabled (editable && cutFrom >= 0 && cutTo > cutFrom);
-        undoButton.setEnabled(editable && (replacementUndoAvailable || !undoAudio.empty()));
-        nextButton.setEnabled (editable && (! review.timeline().empty() || ! replacementSeams.empty()));
-        saveButton.setEnabled (editable && cutPanel.empty());
+    /** Odsluch miksu: przed = surowe, po = miks (z podkladem: glos z muzyka). */
+    void setMixMaterial()
+    {
+        const double playbackRate=recorder.currentSampleRate()>0?recorder.currentSampleRate():sr;
+        if(std::abs(playbackRate-sr)>0.1) {
+            mix::Resampler convert;convert.prepare((int)sr,(int)playbackRate,64);
+            std::vector<float> before,after;
+            convert.render(review.rawAudio(),before);convert.render(review.mixedAudio(),after);
+            player.setMaterial(std::move(before),std::move(after),playbackRate,true);
+        } else player.setMaterial (review.rawAudio(), review.mixedAudio(), sr, true);
+        if (! bed.left.empty()) setBedMaterial();
+        recorder.attachPlayer (&player);
     }
 
-    /** Montaz: jest surowe nagranie i nic sie nie liczy w tle. */
+    void updateMontageButtons() {
+        const bool editable = finalMode ? mixReady() : canEdit();
+        playButton.setEnabled (editable);
+        const bool sel = editable && hasSelection();
+        listenSelButton.setEnabled (sel);
+        cutButton.setEnabled (sel);
+        replaceButton.setEnabled (sel && onReplaceSelection != nullptr);
+        const juce::String need = PL ("Najpierw zaznacz fragment na fali (przeciągnij myszą).");
+        listenSelButton.setTooltip (sel ? PL ("Odtwórz zaznaczony fragment") : need);
+        cutButton.setTooltip (sel ? (withMusic ? PL("Wycisz zaznaczony głos (muzyka gra dalej, długość bez zmian) — Delete")
+                                               : PL("Wytnij zaznaczony fragment z odcinka — Delete")) : need);
+        replaceButton.setTooltip (sel ? PL ("Nagraj zaznaczony fragment jeszcze raz. Potem miks całości policzy się od nowa.") : need);
+        undoButton.setEnabled (editable && (! undoStack.empty() || replacementUndoAvailable));
+        const bool card = editable && doubtIndex >= 0;
+        keepButton.setEnabled (card); doubtCutButton.setEnabled (card); doubtFixButton.setEnabled (card && onReplaceSelection != nullptr);
+        doubtsButton.setEnabled (editable && ! doubts.empty());
+        saveButton.setEnabled (finalMode ? editable : (editable && cutPanel.empty()));
+    }
+
+    /** Material jest i nic sie nie liczy w tle. */
     bool canEdit() const { return review.stage() != zs::TakeReview::Stage::Empty && ! isThreadRunning() && job == nullptr; }
     /** Miks: policzony i nic sie nie liczy w tle. */
     bool mixReady() const { return review.stage() == zs::TakeReview::Stage::Ready && ! isThreadRunning() && job == nullptr; }
@@ -1811,63 +1951,396 @@ private:
         for (int i = 0; i < 3; ++i)
             styleCards[i].setSelected (static_cast<mix::Decide::Style> (i) == wish.style);
     }
-    void updateSelectionPrompt()
-    {
-        middleToggle.setButtonText (middleMode ? PL ("Ukryj wybór fragmentu") : PL ("Zaznacz fragment do zmiany"));
-        if (cutFrom >= 0.0 && cutTo > cutFrom) { updateSelection(); return; }
-        selection.setText (middleMode
-            ? PL ("Przeciągnij po fali, aby wskazać fragment do poprawki lub cięcia. Oryginał zostaje bez zmian do Twojej decyzji.")
-            : PL ("Całe nagranie pozostaje bez zmian. Wybierz fragment, jeśli chcesz go poprawić."),
-            juce::dontSendNotification);
-        if (editMode) updateMontageButtons();
-    }
+
+    bool hasSelection() const { return cutFrom >= 0.0 && cutTo > cutFrom; }
 
     void updateSelection() {
-        if(cutFrom>=0 && cutTo>cutFrom)
-            selection.setText((correctionSelectionMode ? PL("Wybrano: ") : withMusic ? PL("Do wyciszenia: ") : PL("Do wycięcia: "))+plr::clock(cutFrom)+PL("–")+plr::clock(cutTo)+" ("+juce::String(cutTo-cutFrom,1)+PL(" s)")+ (correctionSelectionMode ? PL(" — nagraj poprawkę lub wybierz inny fragment.") : PL(" — możesz też nagrać poprawkę.")),juce::dontSendNotification);
+        if (hasSelection())
+            selection.setText ((withMusic ? PL ("Do wyciszenia: ") : PL ("Zaznaczone: ")) + plr::clock (cutFrom) + PL ("–") + plr::clock (cutTo)
+                               + " (" + plr::plNumber (cutTo - cutFrom) + PL (" s). Popraw krawędzie niebieskimi uchwytami."),
+                               juce::dontSendNotification);
         else
-            selection.setText(PL("Cięcie: ")+(cutFrom>=0?juce::String(cutFrom,2)+" s":"—")+"  →  "+(cutTo>=0?juce::String(cutTo,2)+" s":"—"),juce::dontSendNotification);
-        // przycisk ciecia za zaznaczeniem: po pierwszym cieciu nic innego go nie
-        // odswiezalo i drugie zaznaczenie zostawalo z szarym przyciskiem (Adrian 25.10)
-        if (editMode) updateMontageButtons();
+            selection.setText (PL ("Brak zaznaczenia — przeciągnij po fali, żeby zaznaczyć fragment do ")
+                               + (withMusic ? PL ("wyciszenia") : PL ("wycięcia")) + PL (" albo poprawki."),
+                               juce::dontSendNotification);
+        selection.setColour (juce::Label::textColourId, hasSelection() ? Ink::textNow() : Ink::textDim());
+        if (finalMode) { updateMontageButtons(); positionHandles(); }
         repaint();
     }
-    /** Zmiana w montazu (wyciecie, cofniecie, przyciecie): nowa kopia surowego
-        nagrania. Miksu nie liczymy — policzy sie raz po "Dalej: miks". */
-    /** make: buduje nowa kopie (w tle; czyta review.rawAudio(), nic nie
-        zmienia). keepUndo: obecna kopia trafia do "Cofnij cięcie". then: co
-        dalej na watku okna, gdy kopia jest gotowa. */
-    void restartEdit(std::function<bool(std::vector<float>&)> make, bool keepUndo,
-                     std::function<void()> then = nullptr,
-                     juce::String failNote = PL("Wskaż początek, potem późniejszy koniec cięcia na osi czasu.")) {
-        struct Out { bool ok=false; std::vector<float> audio; std::vector<tw::Event> events; zs::Envelope env; };
-        auto out=std::make_shared<Out>();
-        const double rate=sr;
-        runJob(PL("Stosuję zmianę…"), zs::ui::review::listenEstimateSec(review.seconds()),
-            [out,make,rate,stop=&jobStop] {
-                if(!make(out->audio)) return;
-                out->events=zs::TakeReview::listenOffline(out->audio,rate,stop);
-                if(stop->load()) return;
-                out->env.build(out->audio,rate,1400);
-                out->ok=true;
+
+    void moveSelectionEdge (bool start, double t)
+    {
+        if (! hasSelection()) return;
+        t = juce::jlimit (0.0, review.seconds(), t);
+        if (start) cutFrom = juce::jmin (t, cutTo - 0.05);
+        else       cutTo   = juce::jmax (t, cutFrom + 0.05);
+        cutFrom = juce::jmax (0.0, cutFrom); cutTo = juce::jmin (review.seconds(), cutTo);
+        updateSelection();
+    }
+
+    /** Odsluch od a do b, potem stop (timerCallback). */
+    void playRange (double a, double b)
+    {
+        stopSeam();
+        player.seekSec (a); follow (a);
+        player.play();
+        stopAt = b;
+        ++activity.listens;
+        repaint();
+    }
+
+    //==========================================================================
+    /** Cofniecie ciecia: cala para (surowe + miks) i stan znacznikow sprzed niego. */
+    struct UndoStep
+    {
+        std::vector<float> raw, mixed; std::vector<tw::Event> events;
+        mix::MusicBed::Result bed, bedRaw;
+        size_t logSize = 0; int cuts = 0; double cutSec = 0.0;
+        std::vector<double> seams, kept; std::vector<zs::doubt::LampMark> lamp;
+    };
+
+    /** "Wytnij" (z podkladem "Wycisz"): naraz w surowym nagraniu i w gotowym
+        miksie, bez liczenia toru od nowa (test zalozenia: ciecie-miksu-test).
+        Z podkladem glos sie wycisza, a muzyka (sciszanie pod glosem) sklada
+        sie od nowa — dlugosc bez zmian. */
+    void cutSelection()
+    {
+        if (! finalMode || ! mixReady() || ! hasSelection()) return;
+        const double from = juce::jmax (0.0, cutFrom), to = juce::jmin (cutTo, review.seconds());
+        if (to - from < 0.02) return;
+        if (! withMusic && to - from >= review.seconds() - 0.5)
+        { note = PL ("Nie wytnę całego odcinka. Zaznacz krótszy fragment."); repaint(); return; }
+        ++activity.cuts;
+        player.pause(); stopAt = -1.0;
+        struct Out { bool ok = false; std::vector<float> raw, mixed; std::vector<tw::Event> events; zs::Envelope before, after; };
+        auto out = std::make_shared<Out>();
+        const bool mute = withMusic; const double rate = sr;
+        auto events = review.events();
+        runJob (mute ? PL ("Wyciszam fragment…") : PL ("Wycinam fragment…"), 0,
+            [this, out, from, to, mute, rate, events]
+            {
+                auto raw = review.rawAudio(), mixed = review.mixedAudio();
+                if (mute)
+                {
+                    if (! tw::BackingEdit::muteRange (raw, rate, from, to) || ! tw::BackingEdit::muteRange (mixed, rate, from, to)) return;
+                    out->raw = std::move (raw); out->mixed = std::move (mixed);
+                }
+                else if (! zs::cutRange (raw, rate, from, to, out->raw) || ! zs::cutRange (mixed, rate, from, to, out->mixed)) return;
+                for (auto e : events)
+                {
+                    if (e.timeSec >= from && e.timeSec < to) continue;   // wyciete razem z fragmentem
+                    if (! mute) { e.timeSec = zs::doubt::afterCut (e.timeSec, from, to); e.redoFrom = zs::doubt::afterCut (e.redoFrom, from, to); }
+                    out->events.push_back (e);
+                }
+                out->before.build (out->raw, rate, 1400);
+                out->after.build (out->mixed, rate, 1400);
+                out->ok = out->raw.size() == out->mixed.size();
             },
-            [this,out,keepUndo,then,failNote] {
-                if(!out->ok) { note=failNote; repaint(); return; }
-                player.pause();recorder.attachPlayer(nullptr);ready.store(false);player.clear();
-                if(keepUndo) undoAudio=review.rawAudio();
-                review.setTake(std::move(out->audio),sr,std::move(out->events));
-                ++takeVersion; viewLen=0.0; viewFrom=0.0;
-                beforeEnv=std::move(out->env);afterEnv={};resetTrim();
-                cutFrom=cutTo=-1;
-                selection.setText(PL("Zmiana zastosowana. Posłuchaj miejsca cięcia."),juce::dontSendNotification);
-                words.clear();saved=juce::File();savedMp3=juce::File();note=PL("Montaż zmienia kopię w pamięci; oryginał zostaje na dysku.");
-                setRawMaterial();
-                assessment.setText (montageSummary(), false);
-                updateMontageButtons();
-                resized();repaint();
-                if(then) then();
+            [this, out, from, to, mute]
+            {
+                if (! out->ok) { note = PL ("Nie udało się wyciąć tego fragmentu. Zaznacz go jeszcze raz."); repaint(); return; }
+                UndoStep u;
+                u.raw = review.rawAudio(); u.mixed = review.mixedAudio(); u.events = review.events();
+                u.bed = bed; u.bedRaw = bedRaw; u.logSize = editLog.size(); u.cuts = cutsDone; u.cutSec = cutSecDone;
+                u.seams = replacementSeams; u.kept = keptDoubts; u.lamp = lampMarks;
+                undoStack.push_back (std::move (u));
+                if (undoStack.size() > 5) undoStack.erase (undoStack.begin());
+                review.editMixed (std::move (out->raw), std::move (out->mixed), std::move (out->events));
+                beforeEnv = std::move (out->before); afterEnv = std::move (out->after);
+                if (! mute)
+                {
+                    editLog.push_back ({ from, to });
+                    for (auto& t : replacementSeams) t = zs::doubt::afterCut (t, from, to);
+                    for (auto& t : keptDoubts) t = zs::doubt::afterCut (t, from, to);
+                    for (auto& m : lampMarks) m.sec = zs::doubt::afterCut (m.sec, from, to);
+                }
+                ++cutsDone; cutSecDone += to - from; bedStale = mute;
+                afterEdit (from);
+            }, previewSave);
+    }
+
+    /** Wspolny koniec ciecia i cofniecia: nowa wersja, odsluch, znaczniki. */
+    void afterEdit (double seekTo)
+    {
+        ++takeVersion; mixedVersion = takeVersion;   // miks dalej pasuje do materialu
+        saved = juce::File(); savedMp3 = juce::File();
+        cutFrom = cutTo = -1.0; doubtIndex = -1; hoverDoubt = -1;
+        auto finish = [this, seekTo]
+        {
+            bedMono.clear(); bedEnv = {};
+            if (! bed.left.empty()) buildBedView();
+            setMixMaterial(); player.showAfter (true); player.seekSec (seekTo);
+            note = cutsNote();
+            rebuildDoubts(); updateSelection(); resized(); repaint();
+        };
+        if (hasMusic() && ! bed.left.empty() && bedStale)
+        {
+            bedStale = false;
+            runJob (PL ("Składam głos z muzyką…"), juce::jmax (2, (int) (music.seconds() / 200.0)), [this] { renderBed(); }, finish, previewSave);
+            return;
+        }
+        finish();
+    }
+
+    juce::String cutsNote() const
+    {
+        if (cutsDone == 0) return {};
+        const int n = cutsDone, d = n % 10, dd = n % 100;
+        const char* frag = n == 1 ? " fragment" : (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) ? " fragmenty" : " fragmentów";
+        return (withMusic ? PL ("Wyciszono ") : PL ("Wycięto ")) + juce::String (n) + PL (frag) + PL (", razem ")
+             + plr::plNumber (cutSecDone) + PL (" s · „Cofnij” przywraca ostatnią zmianę.");
+    }
+
+    void undoCut()
+    {
+        if (undoStack.empty() || ! mixReady()) return;
+        auto u = std::move (undoStack.back()); undoStack.pop_back();
+        const double at = player.positionSec();
+        review.editMixed (std::move (u.raw), std::move (u.mixed), std::move (u.events));
+        bed = std::move (u.bed); bedRaw = std::move (u.bedRaw); bedStale = false;
+        editLog.resize (u.logSize); cutsDone = u.cuts; cutSecDone = u.cutSec;
+        replacementSeams = u.seams; keptDoubts = u.kept; lampMarks = u.lamp;
+        beforeEnv.build (review.rawAudio(), sr, 1400); afterEnv.build (review.mixedAudio(), sr, 1400);
+        afterEdit (juce::jmin (at, review.seconds()));
+        note = cutsDone > 0 ? cutsNote() : PL ("Cofnięte — odcinek jak przed cięciem.");
+        repaint();
+    }
+
+    /** Komunikat o przycieciu ciszy przed miksem (z "Cofnij" obok). */
+    juce::String trimNote() const
+    {
+        if (untrimmed.empty() || (trimHead <= 0.0 && trimTail <= 0.0)) return {};
+        juce::String t = PL ("Wyciąłem ");
+        if (trimHead > 0.0) t << plr::plNumber (trimHead) << PL (" s ciszy z początku");
+        if (trimHead > 0.0 && trimTail > 0.0) t << PL (" i ");
+        if (trimTail > 0.0) t << plr::plNumber (trimTail) << PL (" s z końca");
+        return t + PL (". Oryginał zostaje na dysku.");
+    }
+
+    /** "Cofnij" przy przycieciu ciszy: pelne nagranie i miks od nowa. */
+    void undoEdgeTrim()
+    {
+        if (untrimmed.empty() || job != nullptr || isThreadRunning() || finalMode || doneMode) return;
+        struct Out { std::vector<float> mono; std::vector<tw::Event> events; zs::Envelope env; };
+        auto out = std::make_shared<Out>();
+        out->mono = std::move (untrimmed); untrimmed.clear();
+        const double rate = sr;
+        runJob (PL ("Przywracam ciszę…"), zs::ui::review::listenEstimateSec (out->mono.size() / rate),
+            [out, rate, stop = &jobStop] { out->events = zs::TakeReview::listenOffline (out->mono, rate, stop); out->env.build (out->mono, rate, 1400); },
+            [this, out]
+            {
+                review.setTake (std::move (out->mono), sr, std::move (out->events));
+                beforeEnv = std::move (out->env); afterEnv = {};
+                trimHead = trimTail = 0.0; editLog.clear();
+                ++takeVersion; loadedVersion = takeVersion;   // jak na dysku
+                note = PL ("Cisza przywrócona — miksuję jeszcze raz.");
+                startMix(); resized(); repaint();
             });
     }
+
+    //==========================================================================
+    /** "Nagraj poprawke": istniejacy przeplyw poprawki fragmentu (#149).
+        Czasy zaznaczenia sa czasami kopii w pamieci; gdy kopia rozni sie od
+        pliku (ciecia, przyciecie ciszy), najpierw trafia na dysk (oryginal do
+        "surowe"), wiec czasy zgadzaja sie z nagraniem, ktore czyta poprawka. */
+    void recordCorrection()
+    {
+        if (! finalMode || ! mixReady() || ! hasSelection() || ! onReplaceSelection) return;
+        player.pause(); stopAt = -1.0;
+        const double from = cutFrom, to = juce::jmin (cutTo, review.seconds());
+        auto go = [this, from, to]
+        {
+            replacementReload = true;
+            onReplaceSelection (from, to, review.rawAudio(), sr);
+        };
+        if (takeVersion != loadedVersion) commitEditsToDisk (go); else go();
+    }
+
+    void commitEditsToDisk (std::function<void()> then)
+    {
+        auto err = std::make_shared<juce::String>();
+        const auto wav = file;
+        const auto log = editLog;
+        const auto lamp = zs::doubt::lampToText (lampMarks);
+        const int rate = (int) sr;
+        runJob (PL ("Zapisuję zmiany w nagraniu…"), 0,
+            [this, err, wav, log, lamp, rate]
+            {
+                const auto temp = wav.getSiblingFile (wav.getFileNameWithoutExtension() + ".zmiany.tmp.wav");
+                const auto& a = review.rawAudio();
+                const auto e = wavio::writePcm (temp.getFullPathName().toStdString(), { a.data() }, a.size(), rate, 24);
+                if (! e.empty()) { *err = PL ("nie mogę zapisać nagrania"); temp.deleteFile(); return; }
+                const auto dir = wav.getParentDirectory().getChildFile ("surowe");
+                dir.createDirectory();
+                const auto rawCopy = dir.getNonexistentChildFile (wav.getFileNameWithoutExtension(), ".wav", false);
+                if (! wav.moveFileTo (rawCopy)) { *err = PL ("nie mogę przenieść oryginału do „surowe”"); temp.deleteFile(); return; }
+                if (! temp.moveFileTo (wav)) { rawCopy.moveFileTo (wav); *err = PL ("nie mogę zapisać nagrania"); return; }
+                // wersy promptera: na czas nowego pliku (poprawka szuka w nich zdania)
+                const auto lines = wav.getSiblingFile (wav.getFileNameWithoutExtension() + ".wersy.txt");
+                if (lines.existsAsFile())
+                {
+                    lines.copyFileTo (rawCopy.getSiblingFile (rawCopy.getFileNameWithoutExtension() + ".wersy.txt"));
+                    auto marks = tw::LineLog::parse (lines.loadFileAsString().toStdString());
+                    tw::LineLog out; out.begin();
+                    for (auto m : marks)
+                    {
+                        for (const auto& c : log) m.sec = zs::doubt::afterCut (m.sec, c.first, c.second);
+                        out.restart (m, m.source);
+                    }
+                    lines.replaceWithText (juce::String::fromUTF8 (out.toText().c_str()), false, false, "\n");
+                }
+                const auto lf = lampFile (wav);
+                if (lf.existsAsFile()) lf.copyFileTo (lampFile (rawCopy));
+                if (! lamp.empty()) lf.replaceWithText (juce::String::fromUTF8 (lamp.c_str()), false, false, "\n");
+            },
+            [this, err, then]
+            {
+                if (err->isNotEmpty())
+                {
+                    note = PL ("Nie udało się przygotować poprawki: ") + *err + PL (". Nagranie jest bez zmian.");
+                    repaint(); return;
+                }
+                loadedVersion = takeVersion; editLog.clear(); untrimmed.clear(); trimHead = trimTail = 0.0;
+                if (then) then();
+            });
+    }
+
+    //==========================================================================
+    /* Znaczniki watpliwosci (Doubts.h): kolory jak lampka nagrania. */
+    static juce::String doubtWhy (const zs::Trouble& t)
+    {
+        switch (t.kind)
+        {
+            case tw::Kind::Clipping:       return PL ("Przester: próbki są ścięte i miks tego nie naprawi. Wytnij albo nagraj poprawkę.");
+            case tw::Kind::LowLevel:       return PL ("Za cicho — głos mógł być daleko od mikrofonu.");
+            case tw::Kind::TooHot:         return PL ("Bardzo głośno — blisko przesteru.");
+            case tw::Kind::NoiseRise:      return PL ("Szum tła wyraźnie wzrósł.");
+            case tw::Kind::Hum:            return PL ("Buczenie (przydźwięk) w tle.");
+            case tw::Kind::DigitalSilence: return PL ("Cisza cyfrowa — dźwięk mógł się urwać.");
+            case tw::Kind::LevelDrift:     return PL ("Poziom głosu odjeżdża.");
+            case tw::Kind::OffAxis:        return PL ("Głos brzmi jak odsunięty od mikrofonu.");
+            default: break;
+        }
+        return PL ("Warto posłuchać: ") + plr::kind (t.kind) + ".";
+    }
+
+    void rebuildDoubts()
+    {
+        using zs::doubt::Spot;
+        std::vector<Spot> s;
+        const auto u8 = [] (const juce::String& t) { return t.toStdString(); };
+        for (const auto& t : review.timeline())
+        {
+            const bool red = t.kind == tw::Kind::Clipping;
+            const bool watch = red || t.mustRedo || t.severity >= (int) tw::Severity::Redo
+                            || t.kind == tw::Kind::LowLevel || t.kind == tw::Kind::TooHot || t.kind == tw::Kind::NoiseRise
+                            || t.kind == tw::Kind::Hum || t.kind == tw::Kind::DigitalSilence;
+            if (watch) s.push_back ({ t.fromSec, juce::jmax (t.fromSec + 0.2, t.toSec), red, u8 (doubtWhy (t)) });
+        }
+        for (const auto& c : zs::doubt::clipSpots (review.rawAudio(), sr))
+            s.push_back ({ c.first, juce::jmax (c.first + 0.2, c.second), true, u8 (PL ("Przester: próbki są ścięte i miks tego nie naprawi. Wytnij albo nagraj poprawkę.")) });
+        if (! withMusic)
+            for (const auto& p : zs::doubt::longPauses (review.rawAudio(), sr))
+                s.push_back ({ p.first, p.second, false, u8 (PL ("Długa cisza (") + plr::plNumber (p.second - p.first) + PL (" s) — może za długa pauza?")) });
+        for (const auto t : replacementSeams)
+            s.push_back ({ juce::jmax (0.0, t - 0.15), t + 0.15, false, u8 (PL ("Szew poprawki — posłuchaj, czy łączenie brzmi naturalnie.")) });
+        for (const auto& m : lampMarks)
+        {
+            const auto msg = juce::String::fromUTF8 (m.msg.c_str());
+            const bool red = m.state >= 3 && msg.containsIgnoreCase ("przester");
+            s.push_back ({ m.sec, m.sec + 0.5, red, u8 (PL ("Lampka w trakcie nagrania zmieniła kolor: „") + msg.trim() + PL ("”.")) });
+        }
+        const double total = review.seconds();
+        for (auto& x : s) { x.from = juce::jlimit (0.0, total, x.from); x.to = juce::jlimit (x.from, total, x.to); }
+        auto merged = zs::doubt::merge (std::move (s));
+        doubts.clear();
+        for (auto& d : merged)
+        {
+            bool kept = false;
+            for (const auto k : keptDoubts) if (k >= d.from - 0.3 && k <= d.to + 0.3) kept = true;
+            if (! kept) doubts.push_back (std::move (d));
+        }
+        if (doubtIndex >= (int) doubts.size()) doubtIndex = -1;
+        updateDoubtUi();
+    }
+
+    void updateDoubtUi()
+    {
+        const int n = (int) doubts.size();
+        doubtsButton.setButtonText (doubtIndex >= 0 ? PL ("Następne podejrzane miejsce (") + juce::String (doubtIndex + 1) + "/" + juce::String (n) + ")"
+                                                    : PL ("Posłuchaj podejrzanych miejsc (") + juce::String (n) + ")");
+        zs::Look::setKey (doubtsButton, "N");
+        doubtFixButton.setButtonText (PL ("Nagraj poprawkę"));
+    }
+
+    int doubtAt (float x) const
+    {
+        const auto r = stripArea();
+        for (int i = 0; i < (int) doubts.size(); ++i)
+        {
+            const float a = xAt (doubts[(size_t) i].from, r), b = juce::jmax (a + 8.0f, xAt (doubts[(size_t) i].to, r));
+            if (x >= a - 4.0f && x <= b + 4.0f) return i;
+        }
+        return -1;
+    }
+
+    /** Miejsce i: zaznaczenie wokol niego i odsluch od 2 s przed do 2 s po. */
+    void openDoubt (int i)
+    {
+        if (i < 0 || i >= (int) doubts.size() || ! mixReady()) return;
+        doubtIndex = i; hoverDoubt = i;
+        const auto& d = doubts[(size_t) i];
+        cutFrom = juce::jmax (0.0, d.from - 0.2);
+        cutTo = juce::jmin (review.seconds(), juce::jmax (d.to + 0.2, cutFrom + 0.8));
+        const auto w = zs::doubt::listenWindow (d, timelineSec());
+        updateDoubtUi(); updateSelection(); resized();
+        playRange (w.first, w.second);
+    }
+
+    void nextDoubt()
+    {
+        if (doubts.empty() || ! finalMode) return;
+        int i = doubtIndex + 1;
+        if (doubtIndex < 0)
+        {
+            const double now = player.positionSec();
+            i = 0;
+            for (int k = 0; k < (int) doubts.size(); ++k) if (doubts[(size_t) k].from >= now - 0.1) { i = k; break; }
+        }
+        openDoubt (i % (int) doubts.size());
+    }
+
+    void keepDoubt()
+    {
+        if (doubtIndex < 0 || doubtIndex >= (int) doubts.size()) return;
+        const int i = doubtIndex;
+        keptDoubts.push_back (doubts[(size_t) i].from);
+        player.pause(); stopAt = -1.0;
+        cutFrom = cutTo = -1.0; doubtIndex = -1;
+        rebuildDoubts();
+        if (doubts.empty()) { note = PL ("Wszystkie podejrzane miejsca sprawdzone."); updateSelection(); resized(); repaint(); return; }
+        openDoubt (juce::jmin (i, (int) doubts.size() - 1));
+    }
+
+    /** Pasek pod fala (znaczniki). */
+    juce::Rectangle<int> stripArea() const
+    {
+        auto r = waveArea();
+        r.removeFromTop (waveHeight());
+        return r.removeFromTop (22);
+    }
+
+    /** Fala i odsluch w "Posluchaj calosci": gotowy miks, z podkladem glos z muzyka. */
+    const std::vector<float>& finalAudio() const { return bedMono.empty() ? review.mixedAudio() : bedMono; }
+    void buildBedView()
+    {
+        bedMono.assign (bed.left.size(), 0.0f);
+        for (size_t i = 0; i < bed.left.size(); ++i) bedMono[i] = 0.5f * (bed.left[i] + (bed.right.empty() ? bed.left[i] : bed.right[i]));
+        bedEnv.build (bedMono, sr, 1400);
+    }
+
+    /** Zmiany lampki w trakcie nagrania (MainComponent pisze je obok nagrania). */
+    static juce::File lampFile (const juce::File& wav) { return wav.getSiblingFile (wav.getFileNameWithoutExtension() + ".lampka.txt"); }
 
     //==========================================================================
     /* Praca w tle (audyt 14.10). work: tylko na wlasnych danych i odczyt
@@ -1910,23 +2383,24 @@ private:
     }
     //==========================================================================
     /** Rosnie z oknem — liczby i uzasadnienie w zs::ui::review (UiRules.h). */
-    int waveHeight() const { if(!cutPanel.empty() && editMode) return 80; const int h=juce::jmax(zs::ui::review::waveMin,zs::ui::review::waveHeight(getHeight())-juce::jmax(0,headH()-78)); return editMode ? juce::jmax(120,h-(middleMode?72:16)) : detailsMode ? juce::jmin(h,getHeight()<720?56:64) : getHeight()<720 ? h-(hasMusic()?44:24) : h; }   // wiersz MUZYKA w malym oknie
+    int waveHeight() const
+    {
+        if (! cutPanel.empty() && editMode) return 80;
+        const int h = juce::jmax (zs::ui::review::waveMin, zs::ui::review::waveHeight (getHeight()) - juce::jmax (0, headH() - 78));
+        if (finalMode) return juce::jmax (120, h + (getHeight() < 720 ? 10 : 40));   // dwa wiersze przyciskow pod fala
+        return detailsMode ? juce::jmin (h, getHeight() < 720 ? 56 : 64) : getHeight() < 720 ? h - (hasMusic() ? 44 : 24) : h;   // wiersz MUZYKA w malym oknie
+    }
 
-    /** Podtytul ekranu: montaz (z decyzjami po R albo bez) albo miks. */
+    /** Podtytul ekranu: miks, decyzje po R albo "Posluchaj calosci". */
     juce::String subtitle() const
     {
+        if (finalMode)
+            return finalHint.isNotEmpty() ? finalHint
+                 : withMusic ? PL ("Posłuchaj odcinka do końca. Coś niepotrzebnego? Zaznacz na fali i kliknij Wycisz.")
+                             : PL ("Posłuchaj odcinka do końca. Coś niepotrzebnego? Zaznacz na fali i kliknij Wytnij.");
         if (! editMode && tightDetails()) return {};   // miejsce na kafle w 960x640
         if (! editMode) return PL("Delikatny — naturalnie · Studyjny — wyrównany · Mocny — radiowy. Ta sama głośność, porównaj przed i po.");
-        return cutPanel.empty() ? PL("Surowe nagranie, jeszcze bez miksu. Kliknij falę, aby posłuchać; przeciągnij, aby zaznaczyć fragment.")
-                                : PL("Surowe nagranie, jeszcze bez miksu. Najpierw zdecyduj o powtórkach po R.");
-    }
-    /** Zielona notka pod montazem. Po podmianie fragmentu nagranie na dysku
-        JEST juz zmienione — mowimy, gdzie lezy poprzednia wersja (QA W4). */
-    juce::String safeNote() const
-    {
-        if (replacementUndoAvailable)
-            return PL("Nagranie na dysku ma już poprawkę. Wersja sprzed poprawki leży w folderze „surowe” (oryginały) obok nagrania. Cięcia w montażu dotyczą kopii.");
-        return PL("Oryginalne nagranie zostaje bez zmian na dysku. Zmiany dotyczą kopii, z której powstanie miks.");
+        return PL("Surowe nagranie, jeszcze bez miksu. Najpierw zdecyduj o powtórkach po R.");
     }
     /** Zaawansowane rozwiniete w niskim oknie: chowamy podtytul i opisy brzmien. */
     bool tightDetails() const { return detailsMode && ! editMode && ! doneMode && getHeight() < 720; }
@@ -1976,7 +2450,9 @@ private:
 
     void adoptResult()
     {
-        const bool thenSave = std::exchange (acceptingFull, false) && ! review.isPreview();
+        // po akceptacji probki (albo po poprawce): od razu "Posluchaj calosci"
+        const bool goFinal = std::exchange (acceptingFull, false) && ! review.isPreview();
+        thenFinal = false;
         if (styleNote) { note.clear(); styleNote = false; }   // "Miks ... liczy się…" juz nieaktualne
         mixedVersion = takeVersion; mixedStyle = wish.style; mixedTweaks = mixTweaks;
         chainView.setState (review.whatIDecided().params, review.whatIMixedWith(), mixTweaks);
@@ -1990,7 +2466,7 @@ private:
             convert.render(review.rawAudio(),before);convert.render(review.mixedAudio(),after);
             player.setMaterial(std::move(before),std::move(after),playbackRate,true);
         } else player.setMaterial (review.rawAudio(), review.mixedAudio(), sr, true);
-        if (! bed.left.empty()) setBedMaterial();
+        if (! bed.left.empty()) { setBedMaterial(); buildBedView(); }
         player.showAfter (true);
         if (review.isPreview()) player.seekSec (review.previewFrom());
 
@@ -2019,7 +2495,7 @@ private:
         updateAbText();
         // Wynik dotarl, gdy czlowiek jest w montazu (podglad, powrot z miksu):
         // tam slychac surowe nagranie i widac liste do sprawdzenia, nie miks.
-        if (editMode && ! doneMode) { setRawMaterial(); assessment.setText (montageSummary(), false); updateMontageButtons(); }
+        if (editMode && ! doneMode) { setRawMaterial(); assessment.setText (decideSummary(), false); updateMontageButtons(); }
         // brzmienie klikniete w trakcie liczenia
         if (queuedStyle >= 0 && ! editMode && ! doneMode)
         {
@@ -2029,9 +2505,12 @@ private:
         }
         resized();
         repaint();
-        if (thenSave && ! editMode && ! doneMode)
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ReviewComponent> (this)]
-                                             { if (safe != nullptr) safe->save(); });
+        if (goFinal && ! editMode && ! doneMode)
+        {
+            if (previewSync) enterFinal();
+            else juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ReviewComponent> (this)]
+                                                  { if (safe != nullptr) safe->enterFinal(); });
+        }
     }
 
     //==========================================================================
@@ -2040,6 +2519,7 @@ private:
         stopSeam();
         if (! (editMode ? canEdit() : mixReady())) return;
 
+        stopAt = -1.0;
         if (player.isPlaying()) player.pause();
         else                    player.play();
 
@@ -2054,7 +2534,7 @@ private:
 
     void toggleAb()
     {
-        if (editMode || ! mixReady()) return;           // w montazu nie ma jeszcze miksu
+        if (editMode || finalMode || ! mixReady()) return;   // w "Posluchaj calosci" slychac sam gotowy odcinek
 
         player.toggle();
         ++activity.abToggles;
@@ -2069,59 +2549,6 @@ private:
         // Bez osobnego koloru napisu: zielony "PO" i zolty "PRZED" robily z
         // jednego przycisku trzeci i czwarty rodzaj, a zielen i zolcien
         // znacza u nas "dobrze" i "uwaga". Stan mowi napis.
-    }
-
-    /** Nastepne miejsce do sprawdzenia: kazdy pasek pod fala, nie tylko te do
-        powtorki (audyt 14.10: "8 miejsc na osi", a przycisk byl wylaczony). */
-    void nextTrouble()
-    {
-        const double now = player.positionSec();
-        auto startOf = [] (const auto& t) { return juce::jmax (0.0, (t.mustRedo ? t.redoFrom : t.fromSec) - 0.3); };
-        const auto& all = review.timeline();
-        if (! replacementSeams.empty())
-        {
-            size_t index = replacementSeams.size();
-            for (size_t i = 0; i < replacementSeams.size(); ++i)
-                if (replacementSeams[i] > now + 0.3) { index = i; break; }
-            double nextAudio = std::numeric_limits<double>::max();
-            for (const auto& t : all)
-                if (startOf (t) > now + 0.3) { nextAudio = startOf (t); break; }
-            if (index < replacementSeams.size() && replacementSeams[index] - 0.3 <= nextAudio)
-            {
-                const double at = juce::jmax (0.0, replacementSeams[index] - 0.3);
-                player.seekSec (at); follow (at);
-                if (! player.isPlaying()) player.play();
-                note = PL ("Miejsce do sprawdzenia: szew po poprawce ") + juce::String ((int) index + 1)
-                     + PL (" z ") + juce::String ((int) replacementSeams.size()) + PL (". Posłuchaj, czy łączenie brzmi naturalnie.");
-                repaint(); return;
-            }
-            if (all.empty())
-            {
-                const double at = juce::jmax (0.0, replacementSeams.front() - 0.3);
-                player.seekSec (at); follow (at);
-                if (! player.isPlaying()) player.play();
-                note = PL ("Miejsce do sprawdzenia: szew po poprawce. Posłuchaj, czy łączenie brzmi naturalnie.");
-                repaint(); return;
-            }
-        }
-        if (all.empty()) return;
-        // Ktore to miejsce, kiedy i dlaczego (audyt 14.10: "Nastepne miejsce
-        // do sprawdzenia" z czasem i powodem).
-        auto go = [&] (size_t i) {
-            const auto& t = all[i];
-            player.seekSec (startOf (t));
-            follow (startOf (t));
-            if (! player.isPlaying()) player.play();
-            note = PL ("Miejsce ") + juce::String ((int) i + 1) + PL (" z ") + juce::String ((int) all.size()) + ": "
-                 + plr::clock (t.fromSec) + "  " + plr::kind (t.kind)
-                 + (t.mustRedo ? PL (" — tego miks nie naprawi, warto nagrać ten fragment jeszcze raz")
-                               : PL (" — posłuchaj, czy brzmi dobrze"));
-            repaint();
-        };
-        for (size_t i = 0; i < all.size(); ++i)
-            if (startOf (all[i]) > now + 0.3) { go (i); return; }
-        // Nie ma nic dalej — wracamy do pierwszego, zeby klawisz zawsze cos robil.
-        go (0);
     }
 
     //==========================================================================
@@ -2252,7 +2679,7 @@ private:
         // w montazu. Do powtorki (przester, brak sygnalu) wciaz na czerwono.
         int v = 0;
         juce::String line = review.isPreview() ? PL ("Próbka miksu gotowa. Posłuchaj, wybierz brzmienie i zaakceptuj.")
-                                               : PL ("Miks gotowy. Posłuchaj przed i po, wybierz brzmienie i zapisz.");
+                                               : PL ("Miks gotowy. Posłuchaj przed i po, wybierz brzmienie i przejdź dalej.");
         if (damagedRecording) { v = 2; line = PL ("Podczas zapisu utracono dane. Nagraj od nowa."); }
         else if (! review.mixValid()) { v = 2; line = PL (review.verdictLine().c_str()); }
         else if (review.nearlySilent())
@@ -2290,12 +2717,15 @@ private:
         g.fillRoundedRectangle (r.toFloat(), 6.0f);
         g.setColour (Ink::edge()); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 6.0f, 1.0f);
 
-        const bool after = player.showingAfter() && ! afterEnv.peakDb.empty();
+        const bool after = finalMode || (player.showingAfter() && ! afterEnv.peakDb.empty());
         if ((after ? afterEnv : beforeEnv).peakDb.empty() || review.seconds() <= 0.0)
             return;
-        // powiekszona fala (tylko montaz, czyli surowe nagranie): z probek widoku
-        const auto& env = zoomed() && ! after ? viewEnvelope (juce::jmax (1, r.getWidth() / 3))
-                                              : (after ? afterEnv : beforeEnv);
+        // "Posluchaj calosci": fala gotowego odcinka (z podkladem: glos z muzyka);
+        // powiekszona — z probek widoku
+        const bool zoomFinal = finalMode && zoomed();
+        const auto& env = zoomFinal ? viewEnvelope (juce::jmax (1, r.getWidth() / 3))
+                        : finalMode && ! bedEnv.peakDb.empty() ? bedEnv
+                        : (after ? afterEnv : beforeEnv);
 
         const float mid = (float) r.getCentreY();
         const float half = r.getHeight() * 0.46f;
@@ -2309,7 +2739,7 @@ private:
 
         // podklad pod glosem (Adrian 24.10: "muzyka powinna byc na wykresie"):
         // ta sama os czasu, fiolet, za fala glosu
-        if (! musicEnv.peakDb.empty() && musicEnv.seconds > 0.0)
+        if (! musicEnv.peakDb.empty() && musicEnv.seconds > 0.0 && ! (finalMode && ! bedEnv.peakDb.empty()))
         {
             g.setColour (juce::Colour (0xff8f7cf0).withAlpha (0.30f));
             for (int x = 0; x < cols; x += 3)
@@ -2325,7 +2755,7 @@ private:
         g.setColour ((after ? Ink::accent() : Ink::textNext()).withAlpha (0.75f));
 
         // obwiednia pokrywa env.seconds od poczatku widoku; os moze byc dluzsza (muzyka)
-        const double envFrom = zoomed() && ! after ? v.from : 0.0;
+        const double envFrom = zoomFinal ? v.from : 0.0;
         for (int x = 0; x < cols; x += 3)
         {
             const double t = v.from + (double) x / juce::jmax (1, cols) * v.len - envFrom;
@@ -2355,9 +2785,10 @@ private:
 
         const auto rf = r.toFloat();
         auto clampX = [&] (float x) { return juce::jlimit (rf.getX(), rf.getRight(), x); };
-        if(cutFrom>=0 && cutTo>cutFrom) {
+        if(finalMode && hasSelection()) {   // zaznaczenie: niebieskie, krawedzie pod uchwytami
             const float a=clampX(xAt(cutFrom,r)), b=clampX(xAt(cutTo,r));
-            g.setColour(Ink::yellow().withAlpha(.20f));g.fillRect(a,float(r.getY()),b-a,float(r.getHeight()));
+            g.setColour(Ink::accent().withAlpha(.20f));g.fillRect(a,float(r.getY()),b-a,float(r.getHeight()));
+            g.setColour(Ink::accent());g.fillRect(a,float(r.getY()),1.5f,float(r.getHeight()));g.fillRect(b-1.5f,float(r.getY()),1.5f,float(r.getHeight()));
         }
         if(! editMode && review.isPreview() && mixReady()) {   // probka miksu na fali
             const float a=clampX(xAt(review.previewFrom(),r)), b=clampX(xAt(review.previewFrom()+review.previewSeconds(),r));
@@ -2366,11 +2797,7 @@ private:
             g.setFont(juce::Font(zs::type::small,juce::Font::bold));
             g.drawText(PL("PRÓBKA"),juce::Rectangle<float>(a+4,float(r.getY())+4,juce::jmax(60.0f,b-a),16.0f),juce::Justification::centredLeft);
         }
-        if(editMode) {
-            const float a=clampX(xAt(trimStart.getValue(),r)), b=clampX(xAt(trimEnd.getValue(),r));
-            g.setColour(Ink::accent().withAlpha(.12f));g.fillRect(a,float(r.getY()),b-a,float(r.getHeight()));
-            g.setColour(Ink::bg().withAlpha(.75f));g.fillRect(float(r.getX()),float(r.getY()),a-r.getX(),float(r.getHeight()));g.fillRect(b,float(r.getY()),r.getRight()-b,float(r.getHeight()));
-        }
+
         // igla
         const float px = xAt (player.positionSec(), r);
         if (px >= rf.getX() && px <= rf.getRight())
@@ -2418,6 +2845,8 @@ private:
 
         g.setColour (juce::Colour (0xff141e2a));      // aneks E, pkt 4
         g.fillRect (strip);
+
+        if (finalMode) { drawDoubts (g, strip, r); return; }
 
         for (const auto& t : review.timeline())
         {
@@ -2477,6 +2906,43 @@ private:
         }
     }
 
+    /** Znaczniki watpliwosci (kolor jak lampka) i dymek z jednym zdaniem. */
+    void drawDoubts (juce::Graphics& g, juce::Rectangle<int> strip, juce::Rectangle<int> below)
+    {
+        for (int i = 0; i < (int) doubts.size(); ++i)
+        {
+            const auto& d = doubts[(size_t) i];
+            float x1 = xAt (d.from, strip), x2 = juce::jmax (x1 + 6.0f, xAt (d.to, strip));
+            if (x2 < strip.getX() || x1 > strip.getRight()) continue;
+            x1 = juce::jmax ((float) strip.getX(), x1); x2 = juce::jmin ((float) strip.getRight(), x2);
+            const auto c = d.red ? Ink::clip() : Ink::yellow();
+            const bool on = i == doubtIndex || i == hoverDoubt;
+            g.setColour (c.withAlpha (on ? 1.0f : 0.8f));
+            g.fillRoundedRectangle (x1, (float) strip.getY() + 3.0f, x2 - x1, (float) strip.getHeight() - 6.0f, 2.0f);
+            if (on) { g.setColour (Ink::textNow()); g.drawRoundedRectangle (x1 - 1.5f, (float) strip.getY() + 1.5f, x2 - x1 + 3.0f, (float) strip.getHeight() - 3.0f, 3.0f, 1.2f); }
+        }
+        const int show = hoverDoubt >= 0 ? hoverDoubt : doubtIndex;
+        if (show >= 0 && show < (int) doubts.size())
+        {
+            // dymek pod paskiem: jedno zdanie, co zauwazono
+            const auto& d = doubts[(size_t) show];
+            const auto text = plr::clock (d.from) + "  " + juce::String::fromUTF8 (d.why.c_str());
+            const juce::Font f (zs::type::small);
+            const float w = juce::jmin ((float) below.getWidth(), f.getStringWidthFloat (text) + 24.0f);
+            float x = juce::jlimit ((float) below.getX(), (float) below.getRight() - w, xAt (d.from, strip) - 12.0f);
+            juce::Rectangle<float> box (x, (float) below.getY(), w, (float) juce::jmin (below.getHeight(), 22));
+            g.setColour (Ink::raised()); g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (d.red ? Ink::clip() : Ink::yellow()); g.drawRoundedRectangle (box.reduced (0.5f), 4.0f, 1.0f);
+            g.setColour (Ink::textNow()); g.setFont (f);
+            g.drawFittedText (text, box.toNearestInt().reduced (10, 0), juce::Justification::centredLeft, 1);
+        }
+        else if (doubts.empty())
+        {
+            g.setColour (Ink::green()); g.setFont (juce::Font (zs::type::tiny, juce::Font::bold));
+            g.drawText (PL ("Bez znaczników — program nie ma wątpliwości."), strip.reduced (8, 0), juce::Justification::centredLeft);
+        }
+    }
+
     //==========================================================================
     void timerCallback() override
     {
@@ -2493,7 +2959,10 @@ private:
         if(seamPlaying && !seamPlayer.isPlaying()) stopSeam();
         folderButton.setEnabled (doneMode ? saved.existsAsFile() : (file.existsAsFile() || saved.existsAsFile()));
 
-        if (editMode && ! doneMode)          // krok montazu: surowe nagranie, bez miksu
+        if (finalMode && stopAt >= 0.0 && player.isPlaying() && player.positionSec() >= stopAt)
+        { player.pause(); stopAt = -1.0; }
+
+        if ((editMode || finalMode) && ! doneMode)   // decyzje po R albo "Posluchaj calosci"
         {
             updateMontageButtons();
             const bool playing = player.isPlaying();
@@ -2507,9 +2976,8 @@ private:
         {
             if (busySinceMs == 0) busySinceMs = juce::jmax (1u, juce::Time::getMillisecondCounter());
             playButton.setEnabled (false); abButton.setEnabled (false);
-            trimStart.setEnabled(false);trimEnd.setEnabled(false);startHandle.setEnabled(false);endHandle.setEnabled(false);
-            markStart.setEnabled(false);markEnd.setEnabled(false);cutButton.setEnabled(false);undoButton.setEnabled(false);
-            saveButton.setEnabled (false); editToggle.setEnabled (false); nextButton.setEnabled (false);
+            cutButton.setEnabled(false);undoButton.setEnabled(false);
+            saveButton.setEnabled (false); editToggle.setEnabled (false);
             repaint();   // pasek postepu
             return;
         }
@@ -2638,8 +3106,6 @@ private:
     juce::TextButton defaultsButton;
     static constexpr double previewSec = 15.0;   ///< probka miksu (Adrian 25.10)
     bool acceptingFull = false;                  ///< po akceptacji probki: calosc, potem zapis
-    juce::TextButton withMusicButton;
-    bool editWithMusic = false;
 
     void buildMusicEnv()
     {
@@ -2710,7 +3176,7 @@ private:
         runJob (PL ("Składam głos z muzyką…"), juce::jmax (2, (int) (music.seconds() / 200.0)), [this] { renderBed(); },
             [this, wasAfter]
             {
-                setBedMaterial();
+                setBedMaterial(); buildBedView();
                 player.showAfter (wasAfter);
                 juce::String summary;
                 for (const auto& line : review.plainSays()) summary << PL ("• ") << PL (line.c_str()) << "\n\n";
@@ -2728,7 +3194,8 @@ private:
     std::atomic<bool> ready { false };
     bool wasPlaying = false;
 
-    juce::TextButton playButton, saveButton, backButton, settingsButton, helpButton;
+    juce::TextButton playButton, saveButton, settingsButton, helpButton;
+    juce::TextButton listenSelButton, doubtsButton, keepButton, doubtCutButton, doubtFixButton, trimUndoButton;
     zs::AssistantToggle assistToggle;
     MixAbSwitch abButton;
     MixStyleCard styleCards[3];
@@ -2744,9 +3211,11 @@ private:
     juce::Viewport chainPort;
     juce::TextEditor words, assessment;
     zs::StepBar flow;
-    juce::TextButton markStart,markEnd,cutButton,undoButton,replaceButton,editToggle,detailsToggle,nextButton;
-    bool editMode=false,detailsMode=false,middleMode=false,correctionSelectionMode=false,doneMode=false,replacementUndoAvailable=false;
-    juce::TextButton doneEditButton,newTakeButton,retakeButton,newProjectButton;
+    juce::TextButton cutButton,undoButton,replaceButton,editToggle,detailsToggle;
+    /** editMode: decyzje po R (tylko odzysk po awarii); finalMode: "Posluchaj calosci";
+        doneMode: podsumowanie po zapisie; zaden: Miks. */
+    bool editMode=false,detailsMode=false,finalMode=false,doneMode=false,replacementUndoAvailable=false;
+    juce::TextButton doneEditButton,retakeButton,newProjectButton;
     juce::TextButton profileButton;           ///< "Zapamietaj to brzmienie" (ekran Gotowe)
     bool profileRemembered = false;           ///< wzorzec wziety z tego miksu
 
@@ -2771,15 +3240,27 @@ private:
             });
     }
     juce::TextEditor savedPath,savedName;
-    TrimSlider trimStart,trimEnd;
-    TrimHandle startHandle,endHandle;
-    juce::TextButton middleToggle;
+    TrimHandle startHandle,endHandle;           ///< niebieskie uchwyty krawedzi zaznaczenia
     juce::String reviewSummary;
     std::vector<double> replacementSeams;
     juce::Rectangle<int> summaryArea, feedbackArea;
     juce::Label selection;
     double cutFrom=-1,cutTo=-1;
-    std::vector<float> undoAudio;
+    std::vector<UndoStep> undoStack;            ///< "Cofnij" po cieciach (najwyzej 5)
+    std::vector<std::pair<double, double>> editLog;   ///< wyciecia w kolejnosci (czasy po poprzednich) — do przeliczenia wersow przy zapisie na dysk
+    std::vector<float> untrimmed;               ///< nagranie sprzed przyciecia ciszy (Cofnij w Miksie)
+    double trimHead = 0.0, trimTail = 0.0;      ///< przycieta cisza (s)
+    int cutsDone = 0; double cutSecDone = 0.0;  ///< "Wycieto N fragmentow, razem X s"
+    std::vector<zs::doubt::Spot> doubts;        ///< znaczniki watpliwosci na fali
+    int doubtIndex = -1, hoverDoubt = -1;       ///< biezace (karta po prawej) i pod mysza
+    std::vector<double> keptDoubts;             ///< "Zostaw": poczatki miejsc, ktorych juz nie pokazujemy
+    std::vector<zs::doubt::LampMark> lampMarks; ///< zmiany lampki w trakcie nagrania (.lampka.txt)
+    juce::Rectangle<int> doubtSummaryArea, doubtCard, doubtTextArea, legendArea;
+    juce::String finalHint;                     ///< zdanie nad fala (np. po "Popraw fragment")
+    bool thenFinal = false, replacementReload = false, bedStale = false, previewSync = false;
+    double stopAt = -1.0;                       ///< "Posluchaj zaznaczenia"/miejsca: tu stop
+    std::vector<float> bedMono;                 ///< glos z muzyka (mono) do fali w "Posluchaj calosci"
+    zs::Envelope bedEnv;
     juce::TextButton folderButton;
     juce::uint32 busySinceMs = 0;   ///< kiedy zaczelo sie sluchanie/miks; 0 = nic nie trwa
 

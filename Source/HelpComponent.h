@@ -5,7 +5,7 @@
     PO CO
 
     Program jest dla kogos, kto nigdy nie nagrywal podcastu. Pomoc ma byc
-    jedna strona, ktora da sie przeczytac w minute: piec krokow programu,
+    jedna strona, ktora da sie przeczytac w minute: cztery kroki programu,
     skroty klawiszy i co zrobic, gdy cos nie dziala. Bez osobnego pliku, bez
     internetu.
 
@@ -39,10 +39,11 @@ namespace help
 
     struct StepText { const char* title; const char* text; };
 
-    /** Pieć krokow — te same nazwy, co zakladki na gorze ekranu. */
+    /** Cztery kroki — te same nazwy, co zakladki na gorze ekranu (decyzja 29.11). */
+    constexpr int stepCount = 4;
     inline const StepText* steps()
     {
-        static const StepText s[5] = {
+        static const StepText s[stepCount] = {
             { "Przygotowanie",
               "Na ekranie startowym wpisz nazwę projektu, wybierz „Sam głos” albo „Głos z podkładem” i kliknij Start. "
               "W przygotowaniu wskaż mikrofon, wczytaj tekst do promptera (plik TXT albo wpisany) i ewentualnie muzykę. "
@@ -50,19 +51,19 @@ namespace help
             { "Nagranie",
               "Naciśnij Nagraj albo spację i czytaj tekst z promptera. Zielona lampka mówi, że jest dobrze. "
               "Pomyłka? Naciśnij R albo „Powtórz wers” i przeczytaj wers jeszcze raz — nagranie leci dalej. "
-              "Pauza to spacja; kliknij wers albo falę i wybierz „Nagraj od linii”. Koniec: „Zakończ nagranie” albo Esc." },
-            { "Odsłuch i montaż",
-              "Po nagraniu słuchasz surowego nagrania, jeszcze bez miksu. Kliknij falę, żeby posłuchać od tego miejsca; "
-              "przeciągnij po fali, żeby zaznaczyć fragment, i kliknij „Wytnij zaznaczenie”. "
-              "Pomyłka w środku? „Popraw fragment” pozwala nagrać go jeszcze raz (poprawka). Gdy jest dobrze: „Dalej: miks →”." },
+              "Pauza to spacja; kliknij wers albo falę i wybierz „Nagraj od linii”. Koniec: „Zakończ nagranie” albo Esc — "
+              "program od razu przejdzie do Miksu, a ciszę dłuższą niż 1,5 s na początku i końcu wytnie sam (można to cofnąć)." },
             { "Miks",
-              "Program sam wyrównuje głośność i poprawia brzmienie głosu. Wybierz jedno z trzech brzmień "
+              "Program sam wyrównuje głośność i poprawia brzmienie głosu — najpierw na 15-sekundowej próbce. Wybierz jedno z trzech brzmień "
               "i przełączaj „przed” i „po” (klawisz Tab), żeby usłyszeć różnicę. "
-              "Gdy brzmi dobrze, kliknij „Zapisz miks”. Szczegóły są w „Zaawansowane ustawienia” — zwykle nie trzeba ich ruszać." },
-            { "Gotowe",
-              "Plik WAV i MP3 leżą w folderze nagrań — „Pokaż w folderze” otworzy go. "
-              "Oryginalne nagranie i poprzednie wersje zostają w podfolderze „surowe (oryginały)”. "
-              "Chcesz zacząć odcinek od początku? „Nagraj od nowa”. Kolejny odcinek: „Nowy projekt”." } };
+              "Gdy brzmi dobrze, kliknij „Akceptuję — miksuj całość”. Szczegóły są w „Zaawansowane ustawienia” — zwykle nie trzeba ich ruszać." },
+            { "Posłuchaj całości",
+              "Słuchasz gotowego odcinka — tak, jak usłyszy go słuchacz. Kliknij falę, żeby posłuchać od tego miejsca; przeciągnij, żeby zaznaczyć fragment "
+              "(krawędzie poprawisz niebieskimi uchwytami), i kliknij „Wytnij” (z podkładem „Wycisz”) albo „Nagraj poprawkę”. „Cofnij” przywraca. "
+              "Pomarańczowe znaczniki na fali to miejsca, gdzie program ma wątpliwości, czerwone — prawie pewny problem (przester); "
+              "„Posłuchaj podejrzanych miejsc” przejdzie po nich po kolei. Na końcu „Zapisz odcinek” — WAV i MP3 trafią do folderu nagrań, "
+              "a oryginał zostaje w „surowe (oryginały)”. Uwaga: poprawka jednego zdania to „Nagraj poprawkę” tutaj — "
+              "„Nagraj od linii” w kroku Nagranie wycina wszystko od tej linii do końca, więc po skończonym nagraniu program zapyta, o co chodzi." } };
         return s;
     }
 
@@ -74,22 +75,22 @@ namespace help
             { nullptr, "NAGRANIE" },
             { "Spacja",          "Zacznij nagrywać; w trakcie — pauza i wznowienie" },
             { "R",               "Powtórz wers: tekst wraca na początek wersu, nagranie leci dalej" },
-            { "Esc",             "Zakończ nagranie i przejdź do odsłuchu (przed nagraniem: wyjście z promptera)" },
+            { "Esc",             "Zakończ nagranie i przejdź do Miksu (przed nagraniem: wyjście z promptera)" },
             { "↑ ↓ ← →   Home",  "Przewiń tekst w prompterze; Home — na początek" },
             { "+  /  −",         "Większy i mniejszy tekst w prompterze" },
             { "L",               "Lustro — odbicie tekstu do szybki promptera" },
-            { nullptr, "ODSŁUCH I MONTAŻ" },
-            { "Spacja",          "Odtwórz i zatrzymaj" },
-            { "← →   Home",      "Przewiń o 2 sekundy; Home — na początek" },
-            { "+  −  0",         "Przybliż falę, oddal ją, pokaż całość" },
-            { "N",               "Następne miejsce do sprawdzenia" },
-            { "Delete",          "Wytnij zaznaczony fragment" },
-            { "Enter  Backspace","Na liście cięć: zaznacz do wycięcia / zostaw" },
-            { "Esc",             "Wróć o krok (z miksu do montażu, z montażu do nagrywania)" },
             { nullptr, "MIKS" },
             { "Tab",             "Przełącz „przed” i „po” miksie" },
             { "Spacja",          "Odtwórz i zatrzymaj" },
-            { "Esc",             "Wróć do montażu" } };
+            { "Enter  Backspace","Na liście powtórek po R (po awarii): zaznacz do wycięcia / zostaw" },
+            { "Esc",             "Wróć do nagrania (program zapyta: poprawić fragment czy nagrać od nowa)" },
+            { nullptr, "POSŁUCHAJ CAŁOŚCI" },
+            { "Spacja",          "Odtwórz i zatrzymaj" },
+            { "← →   Home",      "Przewiń o 2 sekundy; Home — na początek" },
+            { "+  −  0",         "Przybliż falę, oddal ją, pokaż całość" },
+            { "N",               "Następne podejrzane miejsce" },
+            { "Delete",          "Wytnij (z podkładem: wycisz) zaznaczony fragment" },
+            { "Esc",             "Usuń zaznaczenie; bez zaznaczenia — wróć do miksu" } };
         return r;
     }
 
@@ -102,7 +103,7 @@ namespace help
               "Wejdź w Ustawienia i kliknij „Sprawdź sprzęt”. Upewnij się, że mikrofon jest podłączony, wybrany na liście "
               "i niewyciszony w Windows." },
             { "MP3 nie powstał",
-              "Windows w wersji N nie ma kodera MP3. Doinstaluj od Microsoftu „Media Feature Pack” i zapisz miks jeszcze raz. "
+              "Windows w wersji N nie ma kodera MP3. Doinstaluj od Microsoftu „Media Feature Pack” i zapisz odcinek jeszcze raz. "
               "Plik WAV jest gotowy i można go używać." },
             { "Program się zawiesił",
               "Zamknij go i uruchom jeszcze raz — nagranie jest zapisane na dysku. Jeśli to wraca, wyślij plik slad.txt "
@@ -127,14 +128,14 @@ public:
     void setWidthAndLayout (int w) { setSize (w, run (nullptr, w)); }
 
     /** Pionowe polozenie kroku (do przewiniecia na biezacy). */
-    int stepTop (int i) const { return i >= 0 && i < 5 ? stepY[i] : 0; }
+    int stepTop (int i) const { return i >= 0 && i < help::stepCount ? stepY[i] : 0; }
 
     void paint (juce::Graphics& g) override { run (&g, getWidth()); }
 
 private:
     Tab tab = Steps;
     int current = -1;
-    int stepY[5] = {};
+    int stepY[help::stepCount] = {};
 
     static juce::Font body() { return juce::Font (15.5f); }
 
@@ -148,7 +149,7 @@ private:
         if (tab == Steps)
         {
             const auto* s = help::steps();
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < help::stepCount; ++i)
             {
                 const int textX = 56, textW = width - textX - 14;
                 const auto title = help::T (s[i].title), text = help::T (s[i].text);
@@ -221,7 +222,7 @@ private:
 
         // Gdy cos nie dziala
         const auto* t = help::trouble();
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 5; ++i)   // piec problemow
         {
             const int w = width - 6;
             const auto fix = help::T (t[i].fix);
@@ -261,7 +262,7 @@ public:
         closeButton.onClick = [this] { close(); };
         zs::Look::setKind (closeButton, zs::ui::ButtonKind::Secondary);
 
-        const char* names[3] = { "Pięć kroków", "Skróty klawiszy", "Gdy coś nie działa" };
+        const char* names[3] = { "Cztery kroki", "Skróty klawiszy", "Gdy coś nie działa" };
         for (int i = 0; i < 3; ++i)
         {
             tabs[i].setButtonText (help::T (names[i]));
@@ -298,7 +299,7 @@ public:
         setVisible (false);
     }
 
-    /** Okno "Jak to dziala". step: 0..4 (Przygotowanie..Gotowe), -1 = bez wyrozniania.
+    /** Okno "Jak to dziala". step: 0..3 (Przygotowanie..Posluchaj calosci), -1 = bez wyrozniania.
         tourAvailable: czy biezacy ekran ma przewodnik; tourSeen: czy go juz obejrzano. */
     void showHelp (int step, bool tourAvailable, bool tourSeen)
     {

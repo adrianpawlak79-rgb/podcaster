@@ -473,7 +473,7 @@ public:
         addAndMakeVisible (hints);
 
         flow.setSteps ({ PL ("Ekran startowy"), PL ("Przygotowanie"), PL ("Nagranie"),
-                         PL ("Odsłuch i montaż"), PL ("Miks"), PL ("Gotowe") });
+                         PL ("Miks"), PL ("Posłuchaj całości") });
         flow.setTileMode();
         flow.canClickStep = [this] (int step)
         { return (step == 0 || step == 1) && ! recorder.isRecording() && ! inWizard && ! inReview; };
@@ -669,8 +669,8 @@ public:
         const bool rec = ask == zs::ui::closing::Ask::Recording;
         juce::AlertWindow::showOkCancelBox (juce::AlertWindow::QuestionIcon,
             rec ? PL ("Trwa nagrywanie") : PL ("Niezapisane zmiany"),
-            rec ? PL ("Zakończyć nagrywanie i zamknąć program?\n\nNagranie zostanie zapisane, a pomyłki po R zaczekają w montażu.")
-                : PL ("Montaż (cięcia, przycięcie) nie trafił do zapisanego miksu i zniknie po zamknięciu.\n\n")
+            rec ? PL ("Zakończyć nagrywanie i zamknąć program?\n\nNagranie zostanie zapisane, a pomyłki po R zaczekają na decyzję przy wejściu do Miksu.")
+                : PL ("Cięcia (i przycięcie ciszy) nie trafiły do zapisanego odcinka i znikną po zamknięciu.\n\n")
                   + PL ("Oryginalne nagranie zostaje na dysku bez zmian."),
             rec ? PL ("Zakończ i zamknij") : PL ("Zamknij bez zapisu"),
             rec ? PL ("Nagrywaj dalej") : PL ("Wróć"), this,
@@ -705,24 +705,24 @@ public:
         flowStep: 3/4/5 z ReviewComponent, gdy jestesmy w ocenie. */
     juce::String screenId (int flowStep = -1) const
     {
-        if (inReview) return flowStep == 3 ? "montaz" : flowStep == 5 ? "gotowe" : "miks";
+        if (inReview) return flowStep == 4 ? "posluchaj" : flowStep == 5 ? "gotowe" : "miks";
         if (inWizard || settingsOpen) return {};
         if (inStart) return "start";
         if (preparation) return "przygotowanie";
         return "nagranie";
     }
 
-    /** Ktory z pieciu krokow pomocy odpowiada ekranowi (0 Przygotowanie ... 4 Gotowe). */
+    /** Ktory z czterech krokow pomocy odpowiada ekranowi (0 Przygotowanie ... 3 Posluchaj calosci). */
     static int helpStepFor (const juce::String& id)
     {
-        return id == "nagranie" ? 1 : id == "montaz" ? 2 : id == "miks" ? 3 : id == "gotowe" ? 4 : 0;
+        return id == "nagranie" ? 1 : id == "miks" ? 2 : (id == "posluchaj" || id == "gotowe") ? 3 : 0;
     }
 
     std::vector<zs::TourStep> tourStepsFor (const juce::String& id)
     {
         namespace T = zs::tour;
         if (id == "start" && startScreen != nullptr) return startScreen->tourSteps();
-        if ((id == "montaz" || id == "miks" || id == "gotowe") && review != nullptr) return review->tourSteps();
+        if ((id == "posluchaj" || id == "miks" || id == "gotowe") && review != nullptr) return review->tourSteps();
 
         std::vector<zs::TourStep> s;
         if (id == "przygotowanie")
@@ -746,7 +746,7 @@ public:
                              T::T ("Tu jest Twój tekst. Po pauzie kliknij wers albo falę — przycisk zmieni się na „Nagraj od linii” i wznowisz od tego miejsca.")));
                 s.push_back (T::of (p->tPause, T::T ("„Pauza” (spacja): nagranie czeka, aż je wznowisz.")));
                 s.push_back (T::of (p->tRepeat, T::T ("„Powtórz wers” (R): pomyłka? Przeczytaj wers jeszcze raz — nagranie leci dalej.")));
-                s.push_back (T::of (p->tEnd, T::T ("„Zakończ nagranie” (Esc) kończy nagranie i przenosi do odsłuchu.")));
+                s.push_back (T::of (p->tEnd, T::T ("„Zakończ nagranie” (Esc) kończy nagranie i od razu przenosi do Miksu.")));
             }
             s.push_back (T::of (lamp, T::T ("Lampka pokazuje, czy nagranie się nadaje. Gdy zmieni kolor, program podpowie, co poprawić.")));
         }
@@ -884,7 +884,7 @@ public:
     void previewTour (const juce::String& id, int firstStep, const juce::File& fixture)
     {
         const auto folder = fixture.getParentDirectory();
-        if (id == "montaz") previewReview (fixture, true);
+        if (id == "posluchaj") previewReview (fixture, true);
         else if (id == "miks") previewReview (fixture);
         else if (id == "gotowe") previewReview (fixture, false, true);
         else if (id == "start") previewStart (folder);
@@ -970,14 +970,14 @@ public:
 
         const auto file = settings.tutorialFile();
         const bool toReview = ! preview && file.existsAsFile()
-                              && (zs::tut::screenOf (from) == zs::tut::Screen::Montage || zs::tut::screenOf (from) == zs::tut::Screen::Mix
+                              && (zs::tut::screenOf (from) == zs::tut::Screen::Final || zs::tut::screenOf (from) == zs::tut::Screen::Mix
                                   || zs::tut::screenOf (from) == zs::tut::Screen::Done);
         if (! preview)
         {
             if (inStart) showStart (false);
             if (inReview) closeReview();
             if (inPrompter) showPrompter (false);
-            if (toReview) openReview (file, false, true);   // montaz: od tego samego pliku
+            if (toReview) openReview (file, false, true);   // miks: od tego samego pliku
             else afterStartChoice();
         }
 
@@ -989,7 +989,7 @@ public:
         if (showOnly)
             juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::InfoIcon, PL ("Samouczek bez mikrofonu"),
                 PL ("Nie widzę mikrofonu, więc nagrania próby nie będzie. Samouczek pokaże, co gdzie jest — ")
-                + PL ("każdy krok ma przycisk „Dalej”, a montaż i miks zobaczysz na krótkim przykładzie.\n\n")
+                + PL ("każdy krok ma przycisk „Dalej”, a miks i odsłuch całości zobaczysz na krótkim przykładzie.\n\n")
                 + PL ("Mikrofon podłączysz i wybierzesz w „Sprawdź sprzęt” albo w Ustawieniach."));
     }
 
@@ -1010,7 +1010,7 @@ public:
             settings.setTutorialDone();
             setAssistant (true);
             // przewodniki po ekranach: juz obejrzane, asystent ich zaraz nie powtorzy
-            for (auto id : { "start", "przygotowanie", "nagranie", "montaz", "miks", "gotowe" })
+            for (auto id : { "start", "przygotowanie", "nagranie", "miks", "posluchaj", "gotowe" })
             {
                 settings.setTourSeen (id);
                 autoTourDone.addIfNotAlreadyThere (id);
@@ -1024,13 +1024,13 @@ public:
     void previewTutorial (const juce::String& mode, const juce::File& fixture)
     {
         auto go = [this] (TutStep s) { beginTutorial (s, true); tutorialSeen = {}; showTutorialStep(); };
-        const bool reviewMode = mode == "montaz" || mode == "miks" || mode == "gotowe" || mode == "koniec";
+        const bool reviewMode = mode == "posluchaj" || mode == "miks" || mode == "gotowe" || mode == "koniec";
         if (! reviewMode && inReview) showReview (false);   // podglad z nagraniem otwiera ocene w konstruktorze
         if (mode == "start")         { previewPreparation(); nameInput.setText (PL ("Mój pierwszy odcinek (próba)")); scriptInput.setText (tutorialScript()); go (TutStep::Welcome); }
         else if (mode == "sprzet")   { previewPreparation(); scriptInput.setText (tutorialScript()); go (TutStep::Hardware); }
         else if (mode == "nagraj")   { previewPrompter(); prompter->load (tutorialScript()); go (TutStep::Record); }
         else if (mode == "nagranie") { previewRecording (true); prompter->load (tutorialScript()); prompter->updateTransport(); go (TutStep::Pause); }
-        else if (mode == "montaz")   { previewReview (fixture, true); go (TutStep::Cut); }
+        else if (mode == "posluchaj") { previewReview (fixture, true); go (TutStep::Cut); }
         else if (mode == "miks")     { previewReview (fixture); go (TutStep::Style); }
         else if (mode == "gotowe")   { previewReview (fixture, false, true); go (TutStep::Done); }
         else if (mode == "koniec")   { previewReview (fixture, false, true); go (TutStep::Finish); }
@@ -1289,14 +1289,14 @@ public:
     {
         if (! wav.existsAsFile()) return;
         openReview (wav, true, true);
-        if (review != nullptr) { review->setEditMode (true); review->previewReplacementSelection(); }
+        if (review != nullptr) review->previewReplacementSelection();
     }
     void previewReplacementAfter (const juce::File& wav)
     {
         if (! wav.existsAsFile()) return;
         openReview (wav, true, true);
         if (review != nullptr)
-        { review->setEditMode (true); review->previewReplacementSelection(); review->showReplacementSeams (8.0, 11.0); }
+        { review->previewReplacementSelection(); review->showReplacementSeams (8.0, 11.0); }
     }
 
     void previewCuts(const juce::File& wav) {
@@ -1312,11 +1312,19 @@ public:
     }
     void previewChain (const juce::File& wav)
     {
-        if (wav.existsAsFile()) { openReview (wav, true, true); if (review) { review->setEditMode (false); review->previewChain(); } }
+        if (wav.existsAsFile()) { openReview (wav, true, true); if (review) review->previewChain(); }
     }
-    void previewReview (const juce::File& wav, bool edit = false, bool done = false)
+    /** final: "Posluchaj calosci" (miks calosci od razu); done: po zapisie. */
+    void previewReview (const juce::File& wav, bool final = false, bool done = false)
     {
-        if (wav.existsAsFile()) { openReview (wav, true, true); if (review) { review->setEditMode(edit); if (done) review->previewDone(); } }
+        if (wav.existsAsFile()) { openReview (wav, true, true); if (review) { if (done) review->previewDone(); else if (final) review->previewFinal(); } }
+    }
+    /** --preview-ui posluchaj-znaczniki / posluchaj-po-cieciu. */
+    void previewFinalExtra (const juce::File& wav, bool doubts)
+    {
+        if (! wav.existsAsFile()) return;
+        openReview (wav, true, true);
+        if (review != nullptr) { if (doubts) review->previewDoubts(); else review->previewAfterCut(); }
     }
 
 private:
@@ -1920,7 +1928,7 @@ private:
         if (recorder.isRecording())
             return correctionFixedLength ? PL ("Poprawka skończy się sama po długości fragmentu  ·  Esc — przerwij poprawkę")
                                          : PL ("Spacja albo Esc — zakończ poprawkę");
-        return PL ("Spacja — rozbieg i nagranie poprawki  ·  Esc — wróć do montażu");
+        return PL ("Spacja — rozbieg i nagranie poprawki  ·  Esc — wróć do odsłuchu całości");
     }
 
     /** Esc albo "Zakoncz" w prompterze. */
@@ -1937,8 +1945,8 @@ private:
         ensurePrompter();
         if (review->hasUnsavedEdits())
         {
-            juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, PL ("Zapisz montaż"),
-                PL ("Najpierw zapisz obecne zmiany w montażu. Potem zaznacz fragment i nagraj poprawkę."));
+            juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, PL ("Zapisz zmiany"),
+                PL ("Najpierw zapisz obecne zmiany (cięcia). Potem zaznacz fragment i nagraj poprawkę."));
             return;
         }
         correctionSource = review->sourceFile();
@@ -1957,9 +1965,12 @@ private:
         if (marksFile.existsAsFile())
         {
             const auto marks = tw::LineLog::parse (marksFile.loadFileAsString().toStdString());
-            double distance = std::numeric_limits<double>::max();
+            // zdanie, w ktorym zaczyna sie zaznaczenie: ostatni wers przed jego
+            // poczatkiem (dawniej najblizszy — bywal nastepny wers)
+            double best = -1.0;
             for (const auto& mark : marks)
-                if (std::abs (mark.sec - from) < distance) { distance = std::abs (mark.sec - from); firstWord = mark.firstWord; }
+                if (mark.sec <= from + 0.05 && mark.sec > best) { best = mark.sec; firstWord = mark.firstWord; }
+            if (best < 0.0 && ! marks.empty()) firstWord = marks.front().firstWord;
         }
         correctionMode = true; correctionWaitingStart = false;
         prompter->load (script);
@@ -2047,8 +2058,7 @@ private:
         if (! result.applied)
         {
             if (prompter != nullptr) prompter->clearReplacement();
-            showPrompter (false); openReview (correctionSource, true, true);
-            if (review != nullptr) review->setEditMode (true);
+            reopenAfterReplacement();
             juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, PL ("Nie podmieniono fragmentu"),
                 result.error + PL (". Oryginalne nagranie pozostało bez zmian."));
             return;
@@ -2058,10 +2068,9 @@ private:
         append (PL ("--- wstawiono poprawkę; poprzednia wersja w folderze surowe (oryginały)")
                 + (result.staleMixes > 0 ? PL ("; stary miks też tam (był sprzed poprawki)") : juce::String()));
         if (prompter != nullptr) prompter->clearReplacement();
-        showPrompter (false); openReview (correctionSource, true, true);
+        reopenAfterReplacement();
         if (review != nullptr)
         {
-            review->setEditMode (true);
             review->setReplacementUndoAvailable (true);
             const double newLength = correctionTo - correctionFrom - result.removedSec;
             review->showReplacementSeams (correctionFrom, correctionFrom + newLength);
@@ -2076,8 +2085,16 @@ private:
         pendingReplacement = juce::File();
         if (prompter != nullptr) prompter->clearReplacement();
         append (PL ("--- poprawka odrzucona; oryginalne nagranie pozostało bez zmian"));
-        showPrompter (false); openReview (correctionSource, true, true);
-        if (review != nullptr) review->setEditMode (true);
+        reopenAfterReplacement();
+    }
+
+    /** Po poprawce (wstawionej, odrzuconej, przerwanej): ten sam plik w tle,
+        miks calosci z ta sama decyzja, potem "Posluchaj calosci". */
+    void reopenAfterReplacement()
+    {
+        showPrompter (false);
+        if (review != nullptr) review->expectReplacementReload();
+        openReview (correctionSource, false, true);
     }
 
     void cancelReplacement()
@@ -2094,8 +2111,7 @@ private:
         }
         correctionWaitingStart = false; correctionMode = false; replacementAfterBacking = false;
         if (prompter != nullptr) prompter->clearReplacement();
-        showPrompter (false); openReview (correctionSource, true, true);
-        if (review != nullptr) review->setEditMode (true);
+        reopenAfterReplacement();
     }
 
     void undoReplacement()
@@ -2114,14 +2130,14 @@ private:
             const auto target = correctionSource.getSiblingFile (correctionSource.getFileNameWithoutExtension() + suffix);
             if (archived.existsAsFile()) archived.copyFileTo (target); else target.deleteFile();
         }
-        correctionUndo = juce::File(); openReview (correctionSource, true, true);
-        if (review != nullptr) review->setEditMode (true);
+        correctionUndo = juce::File(); reopenAfterReplacement();
     }
 
     /** Po zatrzymaniu — przez czlowieka albo przez urzadzenie: wyciecie po R,
         lampka, ocena. */
     void finishStoppedTake (const juce::File& justRecorded)
     {
+        std::vector<tw::Removal> lampPlan;   // wyciete po R: czasy lampki na czas czystego pliku
         {
             recButton.setButtonText ("Nagraj");
             zs::Look::setKey (recButton, {});
@@ -2135,6 +2151,7 @@ private:
                     justRecorded.getSiblingFile (justRecorded.getFileNameWithoutExtension() + ".tekst.txt")
                         .replaceWithText (prompter->sourceTextUtf8(), false, false, "\n");
                 const auto punched = prompter->finishTake (justRecorded);
+                if (punched.applied) lampPlan = punched.plan;
                 if (punched.applied)
                 {
                     // ocena czyta czysty plik — zdarzenia na jego czas, bez wycietych
@@ -2151,15 +2168,16 @@ private:
                     juce::String where;
                     for (const auto& c : punched.plan)
                         where << (where.isEmpty() ? "" : ", ") << pl::hhmmss (c.from) << PL ("–") << pl::hhmmss (c.to);
-                    append (PL ("--- R: pomyłki do wycięcia na ekranie Montaż: ") + where
+                    append (PL ("--- R: pomyłki do decyzji przy wejściu do Miksu: ") + where
                             + PL (" (nagranie zostaje w całości — program sam nie tnie)"));
                 }
                 for (const auto& s : punched.skipped)
                     append (PL ("--- Nie wycięłem pomyłki ") + juce::String (s.cut.from, 1) + "–" + juce::String (s.cut.to, 1)
-                            + PL (" s: ") + PL (s.why.c_str()) + PL (". Wytnij ją na ekranie Montaż."));
+                            + PL (" s: ") + PL (s.why.c_str()) + PL (". Wytnij ją na ekranie „Posłuchaj całości”."));
                 if (punched.error.isNotEmpty())
                     append (PL ("--- nie wycięłem pomyłek: ") + punched.error + PL (" (nagranie zostaje w całości)"));
             }
+            saveLampMarks (justRecorded, lampPlan);
             logic.reset();
             lamp.setState (0, "Zatrzymane.", true);
 
@@ -2278,6 +2296,7 @@ private:
         repeatCount = 0;
         mutedKinds.clear();
         takeEvents.clear();
+        lampLive.clear(); lampLiveState = 0;
         okButton.setEnabled (false);
         ++recordingsStarted;   // samouczek: "Kliknij Nagraj" wykonane
         append ("--- nagrywam do " + recorder.currentFile().getFileName());
@@ -2331,8 +2350,7 @@ private:
         {
             recorder.stop(); correctionMode = false; correctionWaitingStart = false;
             if (prompter != nullptr) prompter->clearReplacement();
-            showPrompter (false); openReview (correctionSource, true, true);
-            if (review != nullptr) review->setEditMode (true);
+            reopenAfterReplacement();
             juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, PL ("Poprawka przerwana"), PL ("Urządzenie dźwiękowe przestało działać. Poprzednie nagranie pozostało bez zmian."));
             return;
         }
@@ -2381,7 +2399,7 @@ private:
             juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::InfoIcon, PL ("Nagranie ma 60 minut"),
                 PL ("Tyle program sprawdził w jednym nagraniu, więc nagrywanie zatrzymało się samo. ")
                 + PL ("Wszystko jest zapisane — za chwilę możesz to odsłuchać.\n\n")
-                + PL ("Dalszą część nagraj jako nowe nagranie („Nagraj od nowa” w montażu)."));
+                + PL ("Dalszą część nagraj jako nowe nagranie („Nagraj od nowa” po zapisie odcinka)."));
             finishStoppedTake (justRecorded);
             return;
         }
@@ -2504,6 +2522,14 @@ private:
                               + PL ("%  \xe2\x80\x94 m\xc3\xb3w normalnie"), false);
         else
             lamp.setState (v.state, PL (v.msg), v.dim);
+        // zmiana koloru lampki w trakcie nagrania: do pliku obok nagrania
+        // (Recorder jej nie zapisuje) — znacznik watpliwosci w "Posluchaj calosci"
+        if (recorder.isRecording() && ! recorder.isPaused() && ! correctionMode && v.state != lampLiveState)
+        {
+            if (v.state >= 1 && juce::String (v.msg) != "learning")
+                lampLive.push_back ({ recorder.recordedSeconds(), v.state, std::string (v.msg) });
+            lampLiveState = v.state;
+        }
         {   // zmiana pliku/projektu w trakcie wczytywania odblokowuje Nagraj od razu
             const bool loading = ! recorder.isRecording() && backingLoading();
             if (recButton.isEnabled() == loading) recButton.setEnabled (! loading);
@@ -2842,7 +2868,7 @@ private:
         o.hardwareChecked = settings.hardwareChecked();
         o.recordings = recordingsStarted;
         if (inWizard) o.screen = Sc::Wizard;
-        else if (inReview && review != nullptr) o.screen = review->flowStepNow() == 3 ? Sc::Montage : review->flowStepNow() == 5 ? Sc::Done : Sc::Mix;
+        else if (inReview && review != nullptr) o.screen = review->flowStepNow() == 4 ? Sc::Final : review->flowStepNow() == 5 ? Sc::Done : Sc::Mix;
         else if (inStart) o.screen = Sc::Start;
         else if (settingsOpen) o.screen = Sc::Other;
         else if (preparation) o.screen = Sc::Preparation;
@@ -2866,7 +2892,7 @@ private:
         if (tutorial.observe (tutorialObservation()))
         {
             settings.setTutorialStep (tutorial.save(), true);
-            if (tutorial.step() == TutStep::Listen && review != nullptr) settings.setTutorialFile (review->sourceFile());
+            if (tutorial.step() == TutStep::AbSwitch && review != nullptr) settings.setTutorialFile (review->sourceFile());
         }
         if (tourLayer == nullptr) return;
         const bool helpOpen = helpPanel != nullptr && helpPanel->isVisible();
@@ -2921,20 +2947,20 @@ private:
             case TutStep::EndRecording:
                 return { PL ("Przeczytaj tekst do końca i kliknij „Zakończ nagranie” (albo Esc)."),
                          inPrompterBtn (p != nullptr ? &p->tEnd : nullptr) };
-            case TutStep::Listen:
-                return { tutorial.isShowOnly() ? PL ("Zamiast Twojego nagrania — krótki przykład. Kliknij w falę, żeby posłuchać od tego miejsca.")
-                                               : PL ("To Twoje nagranie. Kliknij w falę — usłyszysz je od tego miejsca."), inReviewTarget ("fala") };
-            case TutStep::Cut:
-                return { PL ("Przeciągnij myszą po fali, żeby zaznaczyć kawałek (np. ciszę na początku), i kliknij „Wytnij zaznaczenie”. Oryginał zostaje na dysku."),
-                         inReviewTarget ("ciecie") };
-            case TutStep::ToMix:
-                return { PL ("Montaż gotowy. Kliknij „Dalej: miks →” — program wyrówna głośność i brzmienie."), inReviewTarget ("dalej") };
             case TutStep::AbSwitch:
-                return { PL ("Przełącz „Przed miksem” i „Po miksie” (albo Tab) i posłuchaj, co zmienił miks."), inReviewTarget ("przedpo") };
+                return { (tutorial.isShowOnly() ? PL ("Zamiast Twojego nagrania — krótki przykład. ") : PL ("Nagranie gotowe — program od razu zmiksował próbkę. "))
+                         + PL ("Przełącz „Przed miksem” i „Po miksie” (albo Tab) i posłuchaj, co zmienił miks."), inReviewTarget ("przedpo") };
             case TutStep::Style:
                 return { PL ("Wybierz brzmienie: kliknij jedną z kart. Miks przeliczy się od nowa, głośność zostaje ta sama."), inReviewTarget ("brzmienia") };
+            case TutStep::ToMix:
+                return { PL ("Podoba się? Kliknij „Akceptuję — miksuj całość”. Potem posłuchasz całego odcinka."), inReviewTarget ("dalej") };
+            case TutStep::Listen:
+                return { PL ("To gotowy odcinek — tak usłyszy go słuchacz. Kliknij w falę, żeby posłuchać od tego miejsca."), inReviewTarget ("fala") };
+            case TutStep::Cut:
+                return { PL ("Przeciągnij myszą po fali, żeby zaznaczyć kawałek (np. zbędne słowo), i kliknij „Wytnij”. „Cofnij” go przywróci, a oryginał zostaje na dysku."),
+                         inReviewTarget ("ciecie") };
             case TutStep::Save:
-                return { PL ("Brzmi dobrze? Kliknij „Zapisz miks” — powstaną pliki WAV i MP3."), inReviewTarget ("zapisz") };
+                return { PL ("Wszystko gra? Kliknij „Zapisz odcinek” — powstaną pliki WAV i MP3."), inReviewTarget ("zapisz") };
             case TutStep::Done:
                 return { PL ("Tu jest Twój plik: „Pokaż w folderze” otworzy folder „Samouczek” z gotowym WAV i MP3."), inReviewTarget ("folder") };
             case TutStep::Finish: case TutStep::Count:
@@ -3226,7 +3252,7 @@ private:
               + PL (") — leży w folderze nagrań.")
               + (recoveredLine.isNotEmpty() ? PL ("\n\nCzytanie urwało się na wersie: „") + recoveredLine + PL ("”.") : juce::String())
               + (recoveredProposals > 0 ? PL ("\nMiejsca po R (") + juce::String (recoveredProposals)
-                                          + PL (") czekają na decyzję w montażu.") : juce::String())
+                                          + PL (") czekają na decyzję przy wejściu do Miksu.") : juce::String())
               + PL ("\n\nOtworzyć je teraz do odsłuchu?"),
             PL ("Otwórz"), PL ("Później"), this,
             juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), wav] (int result)
@@ -3468,6 +3494,19 @@ private:
     bool closeAsked = false;              ///< okno "czy zamknac" juz pokazane
     std::unique_ptr<ReviewComponent> review;
     std::vector<tw::Event> takeEvents;
+    std::vector<zs::doubt::LampMark> lampLive;   ///< zmiany lampki w biezacym nagraniu
+    int lampLiveState = 0;
+
+    /** <nagranie>.lampka.txt (Doubts.h). Czasy na czas pliku po wycieciach po R. */
+    void saveLampMarks (const juce::File& wav, const std::vector<tw::Removal>& plan)
+    {
+        auto marks = std::exchange (lampLive, {});
+        lampLiveState = 0;
+        const auto f = wav.getSiblingFile (wav.getFileNameWithoutExtension() + ".lampka.txt");
+        if (marks.empty()) { f.deleteFile(); return; }
+        if (! plan.empty()) { tw::Punch p; for (auto& m : marks) m.sec = p.remap (m.sec, plan); }
+        f.replaceWithText (juce::String::fromUTF8 (zs::doubt::lampToText (marks).c_str()), false, false, "\n");
+    }
     zs::LampLogic logic;
     float  peakHold  = 0.0f;
     tw::Kind lastKind = tw::Kind::Clipping;

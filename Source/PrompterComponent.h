@@ -1129,8 +1129,8 @@ public:
             { return juce::Font (zs::type::small).getStringWidth (full) <= area.getWidth() ? full : brief; };
             text = pz.ahead    ? pick (PL ("PAUZA  ·  tego wersu jeszcze nie czytałeś — kliknij ten, przy którym jesteś, albo wcześniejszy"),
                                        PL ("PAUZA  ·  ten wers jeszcze przed Tobą — kliknij wcześniejszy"))
-                 : pz.tooOld   ? pick (PL ("PAUZA  ·  ten wers jest dalej niż 5 minut wstecz — tak daleko nie wznowisz; nagraj poprawkę w Montażu"),
-                                       PL ("PAUZA  ·  za daleko wstecz — nagraj poprawkę w Montażu"))
+                 : pz.tooOld   ? pick (PL ("PAUZA  ·  ten wers jest dalej niż 5 minut wstecz — tak daleko nie wznowisz; nagraj poprawkę w „Posłuchaj całości”"),
+                                       PL ("PAUZA  ·  za daleko wstecz — nagraj poprawkę po nagraniu"))
                  : pz.resuming ? PL ("PAUZA  ·  za chwilę nagrywanie od czerwonej linii")
                  : pz.selected ? PL ("PAUZA  ·  Wznowisz od czerwonej linii")
                  : noText()    ? pick (PL ("PAUZA  ·  kliknij miejsce na fali, od którego chcesz wznowić  ·  kółko — przewiń"),
@@ -1711,7 +1711,7 @@ private:
         g.drawRoundedRectangle (box.reduced (1.0f), 10.0f, 1.5f);
         g.setColour (Ink::textNow());
         g.setFont (juce::Font (zs::type::small + 1.0f));
-        g.drawFittedText (PL ("Bez rozpoznawania mowy R tylko cofa tekst. Pomyłkę usuniesz na ekranie Montaż."),
+        g.drawFittedText (PL ("Bez rozpoznawania mowy R tylko cofa tekst. Pomyłkę wytniesz po nagraniu, w „Posłuchaj całości”."),
                           box.reduced (14.0f, 6.0f).toNearestInt(), juce::Justification::centred, 2);
     }
 

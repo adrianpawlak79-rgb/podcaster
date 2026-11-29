@@ -489,6 +489,8 @@ public:
     double seconds() const noexcept { return sr > 0.0 ? before.size() / sr : 0.0; }
 
     const std::vector<Trouble>& timeline() const noexcept { return troubles; }
+    /** Zdarzenia, z ktorych powstala os (ciecie na ekranie "Posluchaj calosci" je przelicza). */
+    const std::vector<tw::Event>& events() const noexcept { return marks; }
     const std::vector<Redo>&    toRedo()   const noexcept { return redos; }
 
     const mix::Decision&   whatIDecided() const noexcept { return decision; }
