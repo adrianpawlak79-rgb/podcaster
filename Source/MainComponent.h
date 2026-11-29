@@ -156,7 +156,9 @@ public:
 
         if(!recording && state==0) { label=PL("GOTOWY"); c=zs::Ink::textDim(); }
         const bool listening = recording && state==0 && waiting;
-        if(listening) { label=PL("SŁUCHAM"); c=zs::Ink::textDim(); }
+        // pierwsze sekundy nagrania: juz sie nagrywa — REC, jak przy zegarze
+        // (audyt 29.11: "SŁUCHAM" obok "ZACZNIJ CZYTAĆ" i REC to trzy stany naraz)
+        if(listening) { label=PL("REC"); c=zs::Ink::red(); }
         if (recording && paused) { label = PL ("PAUZA"); c = zs::Ink::yellow(); }
 
         if (dim && state == 0)
@@ -228,7 +230,7 @@ private:
     bool paused=false;
     int state = 0;
     bool dim = false;
-    juce::String message = PL ("Naciśnij Nagraj, kiedy będziesz gotowy.");
+    juce::String message = PL ("Gotowy — kliknij Nagraj.");
 };
 
 //==============================================================================
@@ -592,7 +594,7 @@ public:
         if (previewMode || settings.hardwareChecked())
         {
             showRecordingUi (true);
-            lamp.setState (0, PL ("Naciśnij Nagraj, kiedy będziesz gotowy."), true);
+            lamp.setState (0, PL ("Gotowy — kliknij Nagraj."), true);
             if (! previewMode) showStart (true);
 
             const int d = settings.daysSinceCheck();
@@ -1096,7 +1098,7 @@ public:
         if (! rec && ! inPrompter && ! detailsOpen)
         {
             g.setColour (I::textNext()); g.setFont (juce::Font (zs::type::body));
-            g.drawText (PL ("Naciśnij Nagraj, kiedy będziesz gotowy."),
+            g.drawText (PL ("Gotowy — kliknij Nagraj."),
                         card.withY (card.getBottom() - 74).withHeight (24), juce::Justification::centred);
         }
     }
@@ -1246,6 +1248,22 @@ public:
         if (prompter != nullptr) prompter->updateTransport();
         resized();
     }
+    /** --preview-ui prompter-rec: jak po 2 s nagrania — zegar idzie, REC,
+        lampka "Nagrywam — zacznij czytać" (bez karty dzwiekowej zegar stal na 00:00). */
+    void previewRecordingRunning()
+    {
+        previewRecording (true);
+        if (prompter != nullptr) prompter->previewClock (2.0);
+        repaint();
+    }
+    /** --preview-ui przed-nagraniem / przed-nagraniem-tlo: karta "Przed nagraniem"
+        po sprawdzeniu ciszy (zielone albo pomaranczowe). */
+    void previewBeforeRecording (bool noisy)
+    {
+        previewPrompter();
+        if (prompter != nullptr) prompter->previewBeforeCard (noisy);
+        lamp.setState (0, lampMessage ("Zatrzymane."), true);
+    }
 
     void previewBacking (bool pause)
     {
@@ -1289,8 +1307,13 @@ public:
             const float env = (phase < 1.7 ? 0.16f : 0.025f) * (0.55f + 0.45f * (float) std::sin ((double) i * 0.00017));
             audio[i] = noise * env;
         }
+        // jak beginReplacement(): tryb poprawki tez w MainComponent (stopka, Esc,
+        // bez "← Przygotowanie") — wczesniej zrzut mial stopke zwyklego nagrania
+        correctionMode = true; correctionWaitingStart = false;
         prompter->configureReplacement (std::move (audio), 48000.0, 8.0, 11.0, 4);
         if (moved) prompter->previewReplacementLine (5.45);
+        lamp.setState (0, lampMessage ("Zatrzymane."), true);
+        resized(); repaint();
     }
 
     void previewReplacementSelection (const juce::File& wav)
@@ -1539,7 +1562,8 @@ private:
         musicButton.setVisible(prepare && startWithMusic && !settingsOpen);
         editScriptButton.setVisible(prepare && startWithPrompter && !settingsOpen);
         prepareButton.setVisible(prepare && !settingsOpen);
-        preparationButton.setVisible(!preparation && !rec && !inWizard && !inReview);
+        // w poprawce jedno wyjscie: "Anuluj poprawkę" w prompterze (audyt 29.11)
+        preparationButton.setVisible(!preparation && !rec && !inWizard && !inReview && !correctionMode);
         for (auto* c : { (juce::Component*) &deviceBox, (juce::Component*) &inputBox, (juce::Component*) &heardLabel })
             c->setVisible(false);
         if (prepare) {
@@ -1930,6 +1954,21 @@ private:
         startRecording();
     }
 
+    /** Zdanie pod lampka. Przed startem LampLogic mowi "Zatrzymane." — przy
+        00:00, gdy nic sie jeszcze nie nagralo, to falszywy stan (audyt 29.11).
+        W pierwszych sekundach nagrania: "Nagrywam", a nie "Sprawdzam wejście",
+        zgodnie z REC przy zegarze i plakietka "ZACZNIJ CZYTAĆ". */
+    juce::String lampMessage (const char* raw) const
+    {
+        const juce::String m (raw);
+        if (! recorder.isRecording())
+            return correctionMode ? PL ("Gotowy — kliknij „Nagraj poprawkę”.") : PL ("Gotowy — kliknij Nagraj.");
+        if (m.startsWith ("Sprawdzam wej"))
+            return inPrompter && prompter != nullptr && prompter->hasText() && ! correctionMode
+                 ? PL ("Nagrywam — zacznij czytać.") : PL ("Nagrywam — zacznij mówić.");
+        return PL (raw);
+    }
+
     /** Podpowiedz klawiszy w trybie poprawki — ta sama w dolnym pasku i pod
         prompterem (QA W1: spacja konczy poprawke, nie pauzuje). */
     juce::String correctionHint() const
@@ -1937,7 +1976,7 @@ private:
         if (recorder.isRecording())
             return correctionFixedLength ? PL ("Poprawka skończy się sama po długości fragmentu  ·  Esc — przerwij poprawkę")
                                          : PL ("Spacja albo Esc — zakończ poprawkę");
-        return PL ("Spacja — rozbieg i nagranie poprawki  ·  Esc — wróć do odsłuchu całości");
+        return PL ("Spacja — nagraj poprawkę  ·  Esc — anuluj poprawkę");
     }
 
     /** Esc albo "Zakoncz" w prompterze. */
@@ -2423,6 +2462,8 @@ private:
             offerRecovered();
 
         lamp.setRecording(recorder.isRecording());
+        // karta "Przed nagraniem" nie gryzie sie z samouczkiem (krok "Kliknij Nagraj")
+        if (prompter != nullptr) prompter->setBeforeCardAllowed (! tutorial.active());
         lamp.setPaused (recorder.isRecording() && inPrompter && prompter != nullptr && prompter->isPausedView());
         // Kreator potrzebuje czestotliwosci probkowania, a ta jest znana dopiero
         // wtedy, gdy urzadzenie ruszy — stad start z opoznieniem, a nie w
@@ -2537,7 +2578,7 @@ private:
                               + juce::String (logic.learnPercent())
                               + PL ("%  \xe2\x80\x94 m\xc3\xb3w normalnie"), false);
         else
-            lamp.setState (v.state, PL (v.msg), v.dim);
+            lamp.setState (v.state, lampMessage (v.msg), v.dim);
         // zmiana koloru lampki w trakcie nagrania: do pliku obok nagrania
         // (Recorder jej nie zapisuje) — znacznik watpliwosci w "Posluchaj calosci"
         if (recorder.isRecording() && ! recorder.isPaused() && ! correctionMode && v.state != lampLiveState)
@@ -2805,7 +2846,7 @@ private:
         }
 
         showRecordingUi (true);
-        lamp.setState (0, PL ("Naciśnij Nagraj, kiedy będziesz gotowy."), true);
+        lamp.setState (0, PL ("Gotowy — kliknij Nagraj."), true);
         if (std::exchange (wizardReturnToStart, false)) showStart (true);
         else if (std::exchange (preparationAfterWizard, false)) afterStartChoice();
 
@@ -2993,6 +3034,7 @@ private:
     {
         if (! tutorial.active()) return;
         ensureOverlays();
+        if (prompter != nullptr) prompter->setBeforeCardAllowed (false);   // dymek "Kliknij Nagraj" bez karty
         const auto s = tutorial.step();
         auto [text, target] = tutorialContent (s);
 
@@ -3354,7 +3396,7 @@ private:
             zs::trace ("closeReview: prompter pokazany");
         }
         else
-            lamp.setState (0, PL ("Naciśnij Nagraj, kiedy będziesz gotowy."), true);
+            lamp.setState (0, PL ("Gotowy — kliknij Nagraj."), true);
     }
 
     void showReview (bool on)

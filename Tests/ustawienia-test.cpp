@@ -80,6 +80,7 @@ int main()
         eq (s.daysSinceCheck(), -1,       "nigdy nie sprawdzano = -1 dni");
         eq (s.fontScale(), 1.0,           "domyslna czcionka to 1,0");
         ok (! s.mirrored(),               "domyslnie bez odbicia");
+        ok (s.showBeforeRecording(),      "karta Przed nagraniem domyslnie pokazywana");
         ok (s.lastScript() == juce::File(), "bez ostatniego tekstu");
         ok (s.audioState().isEmpty(),     "bez zapisanej karty: domyslna systemu");
         ok (s.sessionFolder().getFullPathName().isNotEmpty(),
@@ -97,6 +98,7 @@ int main()
         w.setHardwareChecked (true, "tlo -61.4 dBFS, szczyty -11.2 dBFS");
         w.setFontScale (1.3);
         w.setMirrored (true);
+        w.setShowBeforeRecording (false);
         w.setAudioState ("<DEVICESETUP deviceType=\"Windows Audio\" audioInputDeviceName=\"Focusrite USB\" audioDeviceInChans=\"100\"/>");
 
         mix::RoomCheck room;
@@ -118,6 +120,7 @@ int main()
                                   "liczby z kreatora przetrwaly");
         eq (r.fontScale(), 1.3,   "czcionka przetrwala");
         ok (r.mirrored(),         "odbicie przetrwalo");
+        ok (! r.showBeforeRecording(), "Nie pokazuj karty Przed nagraniem przetrwalo");
         eq (r.daysSinceCheck(), 0, "sprawdzone przed chwila to zero dni");
         ok (r.audioState().contains ("Focusrite USB") && r.audioState().contains ("audioDeviceInChans=\"100\""),
                                   "karta i wybrane wejscie (3) przetrwaly");
