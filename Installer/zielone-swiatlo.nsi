@@ -12,7 +12,7 @@
 ; Pliki skladane przez Tools/instalator.sh do katalogu ZRODLO:
 ;   Zielone swiatlo.exe, libvosk.dll + 3 DLL MinGW, vosk-model-small-pl-0.22\
 ;
-;   makensis -DZRODLO=... -DWERSJA=0.4.0 -DWYNIK=... Installer/zielone-swiatlo.nsi
+;   makensis -DZRODLO=... -DWERSJA=1.0.0 -DWYNIK=... Installer/zielone-swiatlo.nsi
 
 Unicode true
 SetCompressor /SOLID lzma
@@ -45,7 +45,7 @@ BrandingText "${NAZWA} ${WERSJA}"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Instalacja programu ${NAZWA}"
-!define MUI_WELCOMEPAGE_TEXT "Program do nagrywania głosu: podcastów, audiobooków i lektorki.$\r$\n$\r$\nInstalacja nie wymaga uprawnień administratora. Twoje nagrania i ustawienia nie są ruszane — także przy aktualizacji i odinstalowaniu."
+!define MUI_WELCOMEPAGE_TEXT "Program do nagrywania głosu: podcastów, audiobooków i lektoratów.$\r$\n$\r$\nInstalacja nie wymaga uprawnień administratora. Twoje nagrania i ustawienia zostają na dysku, także przy aktualizacji i odinstalowaniu."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
