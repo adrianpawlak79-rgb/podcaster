@@ -28,6 +28,8 @@
 #include "DSP/ReplaceRange.h"
 #include "DSP/EditedView.h"
 #include "ReadMono.h"
+#include "DSP/Mix/Colour.h"
+#include "DSP/CutEdit.h"
 
 namespace zs
 {
@@ -62,7 +64,7 @@ inline bool loadTake (const juce::File& wav, LoadedTake& t, juce::String& error)
     juce::WavAudioFormat wavFormat;
     std::unique_ptr<juce::AudioFormatReader> reader (
         wavFormat.createReaderFor (wav.createInputStream().release(), true));
-    if (reader == nullptr) { error = "nie moge odczytac nagrania"; return false; }
+    if (reader == nullptr) { error = juce::String::fromUTF8 ("nie moge odczytac nagrania"); return false; }
 
     const int ch = (int) reader->numChannels;
     const auto len = (int) juce::jmin<juce::int64> (reader->lengthInSamples, std::numeric_limits<int>::max());
@@ -71,11 +73,11 @@ inline bool loadTake (const juce::File& wav, LoadedTake& t, juce::String& error)
     t.channels = ch;
     // mono kawalkami, bez drugiej kopii (ReadMono.h); bufor tylko przy wielu
     // kanalach — wtedy kazdy kanal jest ciety osobno
-    if (! readMono (*reader, len, t.mono)) { error = "nie moge odczytac nagrania"; return false; }
+    if (! readMono (*reader, len, t.mono)) { error = juce::String::fromUTF8 ("nie moge odczytac nagrania"); return false; }
     if (ch > 1)
     {
         t.buf.setSize (ch, len);
-        if (! reader->read (&t.buf, 0, len, 0, true, true)) { error = "nie moge odczytac nagrania"; return false; }
+        if (! reader->read (&t.buf, 0, len, 0, true, true)) { error = juce::String::fromUTF8 ("nie moge odczytac nagrania"); return false; }
     }
     return true;
 }
@@ -117,31 +119,31 @@ inline PunchResult cutFile (const juce::File& wav, const LoadedTake& t, const st
     temp.deleteFile();
     {
         std::unique_ptr<juce::FileOutputStream> out (temp.createOutputStream());
-        if (out == nullptr) { res.error = "nie moge zapisac czystego pliku"; return res; }
+        if (out == nullptr) { res.error = juce::String::fromUTF8 ("nie moge zapisac czystego pliku"); return res; }
 
         std::unique_ptr<juce::AudioFormatWriter> w (wavFormat.createWriterFor (
             out.get(), sr, (unsigned) ch, t.bits, {}, 0));
-        if (w == nullptr) { res.error = "nie moge zapisac czystego pliku"; temp.deleteFile(); return res; }
+        if (w == nullptr) { res.error = juce::String::fromUTF8 ("nie moge zapisac czystego pliku"); temp.deleteFile(); return res; }
         out.release();
 
         std::vector<const float*> ptr;
         for (auto& c : clean) ptr.push_back (c.data());
         if (! w->writeFromFloatArrays (ptr.data(), ch, (int) clean[0].size()))
-        { w.reset(); temp.deleteFile(); res.error = "nie moge zapisac czystego pliku"; return res; }
+        { w.reset(); temp.deleteFile(); res.error = juce::String::fromUTF8 ("nie moge zapisac czystego pliku"); return res; }
     }
 
     // ---- 4. surowe do podfolderu
     const auto rawDir = wav.getParentDirectory().getChildFile ("surowe");
     rawDir.createDirectory();
     res.rawCopy = rawDir.getNonexistentChildFile (wav.getFileNameWithoutExtension(), ".wav", false);
-    if (! wav.moveFileTo (res.rawCopy)) { temp.deleteFile(); res.error = "nie moge przeniesc surowego nagrania"; return res; }
+    if (! wav.moveFileTo (res.rawCopy)) { temp.deleteFile(); res.error = juce::String::fromUTF8 ("nie moge przeniesc surowego nagrania"); return res; }
 
     // ---- 5. czysty na miejsce surowego
     if (! temp.moveFileTo (wav))
     {
         res.rawCopy.moveFileTo (wav);
         temp.deleteFile();
-        res.error = "nie moge zapisac czystego pliku";
+        res.error = juce::String::fromUTF8 ("nie moge zapisac czystego pliku");
         return res;
     }
 
@@ -224,6 +226,106 @@ inline PunchResult applyCutList (const juce::File& wav, const std::vector<tw::Cu
     return res;
 }
 
+/** Poprawka nagrana w innym ukladzie niz nagranie (QA B1: wejscie stereo
+    32-bit, nagranie po przycieciu ciszy mono 24-bit): sprowadz ja do liczby
+    kanalow i czestotliwosci oryginalu. Stereo -> mono: srednia (t.mono juz ja
+    ma); mono -> stereo: ten sam glos w kazdym kanale; inna czestotliwosc:
+    mix::Resampler (wysrodkowany, bez przesuniecia w czasie). */
+inline bool conformTake (LoadedTake& t, int channels, double sr)
+{
+    if (std::abs (t.sr - sr) > 0.1)
+    {
+        const int from = (int) std::lround (t.sr), to = (int) std::lround (sr);
+        if (from <= 0 || to <= 0) return false;
+        mix::Resampler rs; rs.prepare (from, to);
+        std::vector<float> out;
+        rs.render (t.mono, out);
+        if (t.channels > 1)
+        {
+            juce::AudioBuffer<float> nb (t.channels, (int) out.size());
+            for (int ch = 0; ch < t.channels; ++ch)
+            {
+                std::vector<float> in (t.buf.getReadPointer (ch), t.buf.getReadPointer (ch) + t.buf.getNumSamples()), o;
+                rs.render (in, o);
+                nb.clear (ch, 0, nb.getNumSamples());
+                nb.copyFrom (ch, 0, o.data(), juce::jmin ((int) o.size(), nb.getNumSamples()));
+            }
+            t.buf = std::move (nb);
+        }
+        t.mono = std::move (out);
+        t.sr = sr;
+    }
+    if (t.channels != channels)
+    {
+        const int n = (int) t.mono.size();
+        if (channels == 1) t.buf.setSize (0, 0);
+        else
+        {
+            juce::AudioBuffer<float> nb (channels, n);
+            for (int ch = 0; ch < channels; ++ch)
+                nb.copyFrom (ch, 0, (t.channels > 1 && ch < t.channels) ? t.buf.getReadPointer (ch)
+                                                                         : t.mono.data(), n);
+            t.buf = std::move (nb);
+        }
+        t.channels = channels;
+    }
+    return true;
+}
+
+/** Zmiana w nagraniu zrobiona w pamieci (ekran Odsluch): wyciecie albo
+    wyciszenie, czasy jak w chwili zmiany (po poprzednich). */
+struct DiskEdit { double from = 0.0, to = 0.0; bool mute = false; };
+
+/** Zapis zmian z pamieci na dysk w formacie pliku zrodlowego (QA W2, B1):
+    ta sama liczba kanalow, czestotliwosc i bity. W pamieci jest mono (srednia
+    kanalow), wiec przy wielu kanalach te same zmiany powtarzamy na kazdym
+    kanale; gdy dlugosc nie wyjdzie taka jak w pamieci, w kazdym kanale
+    zapisujemy mono z pamieci (dlugosc i czasy wazniejsze niz stereo).
+    Zapisuje do dst (plik tymczasowy); src nie jest ruszany. */
+inline bool writeEditedTake (const juce::File& src, const juce::File& dst,
+                             const std::vector<float>& monoNow, double sr,
+                             const std::vector<DiskEdit>& edits, juce::String& error)
+{
+    LoadedTake t;
+    if (! loadTake (src, t, error)) return false;
+    const double rate = t.sr > 0.0 ? t.sr : sr;
+    std::vector<std::vector<float>> chans;
+    if (t.channels > 1)
+    {
+        bool okAll = true;
+        for (int ch = 0; ch < t.channels && okAll; ++ch)
+        {
+            std::vector<float> a (t.buf.getReadPointer (ch), t.buf.getReadPointer (ch) + t.buf.getNumSamples());
+            for (const auto& e : edits)
+            {
+                if (e.mute) { okAll = tw::BackingEdit::muteRange (a, rate, e.from, e.to); }
+                else { std::vector<float> o; okAll = cutRange (a, rate, e.from, e.to, o); if (okAll) a = std::move (o); }
+                if (! okAll) break;
+            }
+            okAll = okAll && a.size() == monoNow.size();
+            chans.push_back (std::move (a));
+        }
+        if (! okAll) chans.assign ((size_t) t.channels, monoNow);
+    }
+    else chans.push_back (monoNow);
+    t.buf.setSize (0, 0); t.mono.clear();
+
+    dst.deleteFile();
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::FileOutputStream> out (dst.createOutputStream());
+    if (out == nullptr) { error = juce::String::fromUTF8 ("nie mogę zapisać nagrania"); return false; }
+    std::unique_ptr<juce::AudioFormatWriter> writer (format.createWriterFor (
+        out.get(), rate, (unsigned) chans.size(), t.bits, {}, 0));
+    if (writer == nullptr) { out.reset(); dst.deleteFile(); error = juce::String::fromUTF8 ("nie mogę zapisać nagrania"); return false; }
+    out.release();
+    std::vector<const float*> ptr;
+    for (auto& c : chans) ptr.push_back (c.data());
+    const bool wrote = writer->writeFromFloatArrays (ptr.data(), (int) ptr.size(), (int) monoNow.size());
+    writer.reset();
+    if (! wrote) { dst.deleteFile(); error = juce::String::fromUTF8 ("nie mogę zapisać nagrania"); return false; }
+    return true;
+}
+
 /** Replace one recorded interval with a separate take. The old full take and
     its timing sidecars are copied to "surowe" before the new WAV is installed.
     skipLead (tylko fixedLength): tyle probek z poczatku poprawki pominac —
@@ -235,18 +337,20 @@ inline PunchResult replaceRecordedRange (const juce::File& wav, const juce::File
     PunchResult res;
     LoadedTake original, fresh;
     if (! loadTake (wav, original, res.error) || ! loadTake (correction, fresh, res.error)) return res;
-    if (std::abs (original.sr - fresh.sr) > 0.1 || original.channels != fresh.channels)
-    { res.error = "poprawka ma inne parametry dźwięku niż nagranie"; return res; }
+    if (fresh.sr > 0.0 && std::abs (original.sr - fresh.sr) > 0.1)
+        skipLead = (size_t) std::llround ((double) skipLead * original.sr / fresh.sr);
+    if (! conformTake (fresh, original.channels, original.sr))
+    { res.error = juce::String::fromUTF8 ("poprawka ma inne parametry dźwięku niż nagranie"); return res; }
 
     size_t firstSample = 0, lastSample = 0;
     if (! tw::ReplaceRange::sampleBounds (original.mono.size(), original.sr, from, to,
                                           firstSample, lastSample))
-    { res.error = "zaznaczony fragment wykracza poza nagranie"; return res; }
+    { res.error = juce::String::fromUTF8 ("zaznaczony fragment wykracza poza nagranie"); return res; }
     const size_t lead = fixedLength ? skipLead : 0;
     const auto replacementSamples = fixedLength ? lastSample - firstSample : fresh.mono.size();
     if (replacementSamples == 0 || fresh.mono.size() < lead + replacementSamples
         || (original.channels > 1 && fresh.buf.getNumSamples() < (int) (lead + replacementSamples)))
-    { res.error = "poprawka jest krótsza niż zaznaczony fragment"; return res; }
+    { res.error = juce::String::fromUTF8 ("poprawka jest krótsza niż zaznaczony fragment"); return res; }
 
     const auto replace = [&] (const std::vector<float>& a, const std::vector<float>& b,
                               std::vector<float>& out)
@@ -256,7 +360,7 @@ inline PunchResult replaceRecordedRange (const juce::File& wav, const juce::File
     {
         std::vector<float> correctionMono (fresh.mono.begin() + (long) lead, fresh.mono.begin() + (long) (lead + replacementSamples));
         if (! replace (original.mono, correctionMono, rendered[0]))
-        { res.error = "nie można podmienić zaznaczonego fragmentu"; return res; }
+        { res.error = juce::String::fromUTF8 ("nie można podmienić zaznaczonego fragmentu"); return res; }
     }
     else
     {
@@ -267,7 +371,7 @@ inline PunchResult replaceRecordedRange (const juce::File& wav, const juce::File
             std::vector<float> a (original.buf.getReadPointer (ch), original.buf.getReadPointer (ch) + n);
             std::vector<float> b (fresh.buf.getReadPointer (ch) + lead, fresh.buf.getReadPointer (ch) + lead + m);
             if (! replace (a, b, rendered[(size_t) ch]))
-            { res.error = "nie można podmienić zaznaczonego fragmentu"; return res; }
+            { res.error = juce::String::fromUTF8 ("nie można podmienić zaznaczonego fragmentu"); return res; }
         }
     }
 
@@ -276,21 +380,21 @@ inline PunchResult replaceRecordedRange (const juce::File& wav, const juce::File
     juce::WavAudioFormat format;
     {
         std::unique_ptr<juce::FileOutputStream> out (temp.createOutputStream());
-        if (out == nullptr) { res.error = "nie mogę zapisać podmienionego nagrania"; return res; }
+        if (out == nullptr) { res.error = juce::String::fromUTF8 ("nie mogę zapisać podmienionego nagrania"); return res; }
         std::unique_ptr<juce::AudioFormatWriter> writer (format.createWriterFor (
             out.get(), original.sr, (unsigned) original.channels, original.bits, {}, 0));
-        if (writer == nullptr) { res.error = "nie mogę zapisać podmienionego nagrania"; temp.deleteFile(); return res; }
+        if (writer == nullptr) { res.error = juce::String::fromUTF8 ("nie mogę zapisać podmienionego nagrania"); temp.deleteFile(); return res; }
         out.release();
         std::vector<const float*> ptr;
         for (auto& ch : rendered) ptr.push_back (ch.data());
         if (! writer->writeFromFloatArrays (ptr.data(), original.channels, (int) rendered[0].size()))
-        { writer.reset(); temp.deleteFile(); res.error = "nie mogę zapisać podmienionego nagrania"; return res; }
+        { writer.reset(); temp.deleteFile(); res.error = juce::String::fromUTF8 ("nie mogę zapisać podmienionego nagrania"); return res; }
     }
 
     const auto rawDir = wav.getParentDirectory().getChildFile ("surowe");
-    if (! rawDir.createDirectory()) { temp.deleteFile(); res.error = "nie mogę utworzyć folderu surowe"; return res; }
+    if (! rawDir.createDirectory()) { temp.deleteFile(); res.error = juce::String::fromUTF8 ("nie mogę utworzyć folderu surowe"); return res; }
     res.rawCopy = rawDir.getNonexistentChildFile (wav.getFileNameWithoutExtension(), ".wav", false);
-    if (! wav.copyFileTo (res.rawCopy)) { temp.deleteFile(); res.error = "nie mogę zachować poprzedniego nagrania"; return res; }
+    if (! wav.copyFileTo (res.rawCopy)) { temp.deleteFile(); res.error = juce::String::fromUTF8 ("nie mogę zachować poprzedniego nagrania"); return res; }
     for (const auto& suffix : { ".wersy.txt", ".ciecia.tsv", ".podklad.txt", ".tekst.txt" })
     {
         const auto side = wav.getSiblingFile (wav.getFileNameWithoutExtension() + suffix);
@@ -299,12 +403,12 @@ inline PunchResult replaceRecordedRange (const juce::File& wav, const juce::File
             res.rawCopy.deleteFile();
             for (const auto& cleanup : { ".wersy.txt", ".ciecia.tsv", ".podklad.txt", ".tekst.txt" })
                 res.rawCopy.getSiblingFile (res.rawCopy.getFileNameWithoutExtension() + cleanup).deleteFile();
-            temp.deleteFile(); res.error = "nie mogę zachować plików pomocniczych poprzedniego nagrania"; return res;
+            temp.deleteFile(); res.error = juce::String::fromUTF8 ("nie mogę zachować plików pomocniczych poprzedniego nagrania"); return res;
         }
     }
     wav.deleteFile();
     if (! temp.moveFileTo (wav))
-    { res.rawCopy.copyFileTo (wav); temp.deleteFile(); res.error = "nie mogę podmienić nagrania na dysku"; return res; }
+    { res.rawCopy.copyFileTo (wav); temp.deleteFile(); res.error = juce::String::fromUTF8 ("nie mogę podmienić nagrania na dysku"); return res; }
 
     const auto oldLogFile = res.rawCopy.getSiblingFile (res.rawCopy.getFileNameWithoutExtension() + ".wersy.txt");
     const auto newLogFile = correction.getSiblingFile (correction.getFileNameWithoutExtension() + ".wersy.txt");
@@ -323,7 +427,7 @@ inline PunchResult replaceRecordedRange (const juce::File& wav, const juce::File
         {
             const auto restore = wav.getSiblingFile (wav.getFileNameWithoutExtension() + ".restore.tmp.wav");
             if (res.rawCopy.copyFileTo (restore)) { wav.deleteFile(); restore.moveFileTo (wav); }
-            res.error = "nie mogę zapisać nowych czasów wersów; przywróciłem poprzednie nagranie";
+            res.error = juce::String::fromUTF8 ("nie mogę zapisać nowych czasów wersów; przywróciłem poprzednie nagranie");
             res.applied = false;
             return res;
         }
@@ -454,7 +558,7 @@ inline JournalRecovery recoverJournal (const juce::File& wav)
         if (! res.proposals.empty())
         {
             if (writeCutList (wav, res.proposals)) r.proposals = (int) res.proposals.size();
-            else r.error = "nie moge zapisac listy ciec";
+            else r.error = juce::String::fromUTF8 ("nie moge zapisac listy ciec");
         }
     }
 

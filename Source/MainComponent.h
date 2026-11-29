@@ -962,7 +962,8 @@ public:
 
         // projekt proby: nazwa, gotowy tekst, sam glos z prompterem
         if (! tutorialRestore.saved)
-            tutorialRestore = { true, nameInput.getText(), scriptInput.getText() };
+            tutorialRestore = { true, nameInput.getText(), scriptInput.getText(),
+                                startWithPrompter, startWithMusic, scriptEditorOpen, backingFile };
         nameInput.setText (PL ("Mój pierwszy odcinek (próba)"), juce::dontSendNotification);
         scriptInput.setText (tutorialScript(), juce::dontSendNotification);
         startWithPrompter = true; startWithMusic = false; backingFile = juce::File();
@@ -1004,12 +1005,16 @@ public:
         {
             scriptInput.setText (tutorialRestore.script, juce::dontSendNotification);
             nameInput.setText (tutorialRestore.name, juce::dontSendNotification);
+            // wybory sprzed proby (QA W3): podklad, prompter, muzyka
+            startWithPrompter = tutorialRestore.prompter; startWithMusic = tutorialRestore.music;
+            scriptEditorOpen = tutorialRestore.editorOpen; backingFile = tutorialRestore.backing;
             tutorialRestore = {};
         }
         if (completed)
         {
             settings.setTutorialDone();
             setAssistant (true);
+            cleanTutorialFolder();
             // przewodniki po ekranach: juz obejrzane, asystent ich zaraz nie powtorzy
             for (auto id : { "start", "przygotowanie", "nagranie", "miks", "posluchaj", "gotowe" })
             {
@@ -2073,6 +2078,8 @@ private:
                                                        (size_t) pendingLead);
         if (! result.applied)
         {
+            // nieudana poprawka nie zostaje na liscie nagran (QA W1): do "surowe"
+            archiveFailedReplacement();
             if (prompter != nullptr) prompter->clearReplacement();
             reopenAfterReplacement();
             juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::WarningIcon, PL ("Nie podmieniono fragmentu"),
@@ -2084,13 +2091,32 @@ private:
         append (PL ("--- wstawiono poprawkę; poprzednia wersja w folderze surowe (oryginały)")
                 + (result.staleMixes > 0 ? PL ("; stary miks też tam (był sprzed poprawki)") : juce::String()));
         if (prompter != nullptr) prompter->clearReplacement();
-        reopenAfterReplacement();
+        reopenAfterReplacement (true);
         if (review != nullptr)
         {
             review->setReplacementUndoAvailable (true);
             const double newLength = correctionTo - correctionFrom - result.removedSec;
             review->showReplacementSeams (correctionFrom, correctionFrom + newLength);
         }
+    }
+
+    /** Plik poprawki, ktorej nie udalo sie wstawic, i jego pliki pomocnicze:
+        do "surowe" obok oryginalu (nic nie ginie, lista nagran czysta). */
+    void archiveFailedReplacement()
+    {
+        if (! pendingReplacement.existsAsFile()) { pendingReplacement = juce::File(); return; }
+        const auto rawDir = pendingReplacement.getParentDirectory().getChildFile ("surowe");
+        rawDir.createDirectory();
+        const auto target = rawDir.getNonexistentChildFile (pendingReplacement.getFileNameWithoutExtension(), ".wav", false);
+        for (const auto* suffix : { ".wersy.txt", ".ciecia.tsv", ".podklad.txt", ".tekst.txt", ".dziennik.txt" })
+        {
+            const auto side = pendingReplacement.getSiblingFile (pendingReplacement.getFileNameWithoutExtension() + suffix);
+            if (side.existsAsFile()) side.moveFileTo (target.getSiblingFile (target.getFileNameWithoutExtension() + suffix));
+        }
+        const auto problem = pendingReplacement.getSiblingFile (pendingReplacement.getFileName() + ".problem.txt");
+        if (problem.existsAsFile()) problem.moveFileTo (target.getSiblingFile (target.getFileName() + ".problem.txt"));
+        if (! pendingReplacement.moveFileTo (target)) pendingReplacement.deleteFile();
+        pendingReplacement = juce::File();
     }
 
     void discardPendingReplacement()
@@ -2106,10 +2132,10 @@ private:
 
     /** Po poprawce (wstawionej, odrzuconej, przerwanej): ten sam plik w tle,
         miks calosci z ta sama decyzja, potem "Posluchaj calosci". */
-    void reopenAfterReplacement()
+    void reopenAfterReplacement (bool inserted = false)
     {
         showPrompter (false);
-        if (review != nullptr) review->expectReplacementReload();
+        if (review != nullptr) review->expectReplacementReload (inserted);
         openReview (correctionSource, false, true);
     }
 
@@ -2828,7 +2854,11 @@ private:
     //---- samouczek: stan i dymek ----------------------------------------------
     zs::tut::Tutorial tutorial;
     int recordingsStarted = 0;            ///< samouczek: ile razy ruszylo nagrywanie
-    struct TutorialRestore { bool saved = false; juce::String name, script; } tutorialRestore;   ///< projekt sprzed proby
+    struct TutorialRestore
+    {
+        bool saved = false; juce::String name, script;
+        bool prompter = true, music = false, editorOpen = false; juce::File backing;
+    } tutorialRestore;   ///< projekt i wybory sprzed proby   ///< projekt sprzed proby
     /** Co pokazuje dymek (krok, tryb maly) — zmiana = pokaz od nowa. */
     struct TutorialSeen { int step = -1; bool compact = false, wizard = false; } tutorialSeen;
 
@@ -2840,6 +2870,24 @@ private:
                    "Jeśli się pomylę, zrobię pauzę i przeczytam to jeszcze raz.\n"
                    "Potem posłucham nagrania i wytnę to, co zbędne.\n"
                    "Na koniec program zrobi z tego gotowy plik. Dziękuję za uwagę!");
+    }
+
+    /** Po ukonczonym samouczku w podfolderze "Samouczek" zostaje tylko
+        ostatnie nagranie proby (z plikami obok) — bez starszych prob, kopii
+        w "surowe" i plikow tymczasowych. */
+    void cleanTutorialFolder()
+    {
+        const auto dir = sessionFolder.getChildFile ("Samouczek");
+        if (! dir.isDirectory()) return;
+        const auto keep = settings.tutorialFile();
+        const auto stem = keep.getParentDirectory() == dir ? keep.getFileNameWithoutExtension() : juce::String();
+        for (const auto& f : dir.findChildFiles (juce::File::findFilesAndDirectories, false))
+        {
+            const auto n = f.getFileName();
+            const bool ours = stem.isNotEmpty() && (f == keep || n.startsWith (stem + ".") || n.startsWith (stem + "__"));
+            if (ours && ! n.contains (".tmp")) continue;
+            if (f.isDirectory()) f.deleteRecursively(); else f.deleteFile();
+        }
     }
 
     /** Nagrania proby: osobny podfolder, zeby nie mieszaly sie z odcinkami. */
