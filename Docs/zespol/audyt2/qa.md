@@ -5,7 +5,7 @@ Bloker B1 z rundy 1 jest naprawiony i potwierdzony w aplikacji przy wejściu ste
 
 ## 2. Ocena: 8/10 (runda 1: 7/10)
 - `Tests/ci.sh`: 49/49 przechodzi, EXIT 0 (doszły cisza-test i ai-krawedz-test).
-- `Tests/juce-testy.sh /tmp/qa2` (build -j2): JUCE_WYNIK.
+- `Tests/juce-testy.sh /tmp/qa2` (build -j2): 4/4 przechodzą (UstawieniaTest, PunchPlikTest z nowymi przypadkami B1/W2, CieciaPanelTest, RuntimeTest), EXIT 0.
 - Przebieg w aplikacji: około 20 min, Xvfb :223, PulseAudio null-sink 2 kanały, espeak-ng, xdotool. Wszystkie nagrania wyszły stereo 32-bit float.
 
 ## 3. Uwagi z rundy 1: stan
