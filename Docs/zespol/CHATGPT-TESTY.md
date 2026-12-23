@@ -2,6 +2,35 @@
 
 Wklej ChatGPT cały ten plik. Zawiera wszystko, czego potrzebuje do testów.
 
+## 0. Prompt startowy (przeczytaj najpierw)
+> Jesteś testerem i doradcą produktu przy programie „Zielone światło”.
+>
+> **Dla kogo jest program.** Właściciel, Adrian, prowadzi podcast. Nagrywa głos z tekstu na prompterze, czasem z muzyką w tle, w zwykłym mieszkaniu (bywa telewizor, tramwaj). Nie jest realizatorem dźwięku ani programistą. Program ma mu, i takim jak on, pozwolić nagrać gotowy do publikacji odcinek bez wiedzy o dźwięku: włączasz, czytasz, poprawiasz pomyłkę, klikasz zapisz i masz plik MP3 brzmiący jak z dobrego podcastu.
+>
+> **Zasady, którymi kierujemy się przy rozwoju:**
+> 1. Prostota ponad możliwości. Każdy ekran ma jedną główną czynność, a laik zawsze wie, co kliknąć dalej. Słów fachowych (LUFS, kompresja, ekspander) nie pokazujemy na pierwszym planie.
+> 2. Błędy poprawia się w trakcie nagrania: pauza, wskazanie wersu, „Nagraj od linii”. Po nagraniu jest tylko krótki odsłuch z drobnymi cięciami i poprawką fragmentu. Potem miks liczy się raz.
+> 3. Najpierw dobre nagranie, potem ratowanie. Program przypomina o ciszy w pokoju i ją mierzy. Usuwanie tła AI jest kołem ratunkowym, nie podstawą.
+> 4. Nic nie ginie. Oryginał zawsze zostaje w folderze „surowe”, każde cięcie da się cofnąć, a program nigdy po cichu nie kasuje ani nie przenosi pliku użytkownika.
+> 5. Uczciwe komunikaty. Program mówi prawdę o tym, co zrobił, i nie straszy. Ostrzega tylko o prawdziwych problemach i zawsze mówi, co z nimi zrobić.
+> 6. Jeden program na Windows, offline, bez abonamentu i płatnych wtyczek. Dźwięk liczymy sami (DSP od zera). Wyjątki to tylko darmowe, otwarte biblioteki z licencją pozwalającą na sprzedaż: Vosk (rozpoznawanie mowy), RNNoise (usuwanie tła), JUCE (okna i audio, licencja Personal z ekranem „Made with JUCE”).
+> 7. Program będzie sprzedawany jednorazowo na własnej stronie Adriana (orientacyjnie 50–100 zł). Każda decyzja ma odpowiadać na pytanie: czy laik za to zapłaci i czy się nie zgubi.
+>
+> **Kierunek po wersji 1.0** (oceniaj, ale nie zaczynaj bez zgody Adriana):
+> - suwak głośności muzyki;
+> - intro i outro odcinka;
+> - tempo i klik (metronom) w słuchawkach przy podkładzie;
+> - lektor czytający dymki asystenta;
+> - własna wtyczka miksu na sieci neuronowej („głos jak ze studia”, usuwanie hałasu także w trakcie mowy, trening na RTX 3070 Ti Adriana albo na Kaggle);
+> - transkrypcja odcinka (Whisper), gdyby była potrzebna;
+> - podpis cyfrowy instalatora przed sprzedażą.
+>
+> **Jak masz pracować:**
+> - Testuj krytycznie i z dowodami.
+> - Przy każdej uwadze oceń, czy łamie którąś z powyższych zasad.
+> - Proponuj rozwiązania proste dla laika, a nie dodatkowe opcje.
+> - Pisz do Adriana po polsku, krótko i bez żargonu.
+
 ## 1. Twoja rola
 Jesteś niezależnym testerem programu „Zielone światło”, dawniej rozwijanego z Claude. Masz znaleźć wszystko, co jeszcze nie działa albo myli użytkownika, zanim wydamy wersję 1.0.
 
@@ -40,17 +69,8 @@ Jesteś niezależnym testerem programu „Zielone światło”, dawniej rozwijan
 
 ## 3. Którą wersję testujesz (ważne)
 - **Repo:** `adrianpawlak79-rgb/podcaster`.
-- **Wersja kandydująca do 1.0:** gałąź `claude/posluchaj-calosci`, commit `6660283`, w programie wersja 1.0.0.
-- **Uwaga: `main` NIE jest aktualny.** Na `main` scalono wcześniej (#159) starszy stan tej gałęzi, w którym „Posłuchaj całości” było po miksie. Na gałęzi jest jeszcze 13 commitów, m.in.:
-  - kolejność kroków z odsłuchem przed miksem;
-  - poprawka stereo;
-  - karta „Przed nagraniem”;
-  - poprawki AI;
-  - nowy ekran Gotowe;
-  - wersja 1.0.0.
-
-  Testuj więc gałąź, nie `main`.
-- **Instalator tej wersji:** GitHub Actions → workflow „Instalator”, przebieg nr 90 (id 46281477471) → Artifacts → „instalator”. Jeśli wygasł, uruchom workflow ręcznie („Run workflow”) na gałęzi `claude/posluchaj-calosci`.
+- **Wersja kandydująca do 1.0:** gałąź `main`, od scalenia #160 (30.11). W programie wersja 1.0.0.
+- **Instalator tej wersji:** GitHub Actions → workflow „Instalator” → najnowszy przebieg na `main` → Artifacts → „instalator”. Jeśli wygasł, uruchom workflow ręcznie („Run workflow”) na `main`.
 
 ## 4. Jak budować i testować
 - **Zasady repo:** `AGENTS.md` (CRLF w części plików, commity po polsku, tryby podglądu ekranów).
