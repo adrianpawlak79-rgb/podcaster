@@ -89,12 +89,14 @@ TESTY=(
   "podklad-miks-test"
   "tlo-test /tmp/mowa/mowa-czysta.wav /tmp/mowa/telewizor.wav"
   "ai-tlo-test /tmp/mowa/mowa-klatt.wav /tmp/mowa/telewizor.wav"
+  "ai-krawedz-test /tmp/mowa/telewizor.wav /tmp/mowa/mowa-klatt.wav"
   "podklad-ogon-test"
   "przester-test /tmp/mowa.wav"
   "ciecie-miksu-test /tmp/mowa/mowa-czysta.wav"
   "watpliwosci-test"
   "id3-test t2.wav"
   "samouczek-test"
+  "cisza-test"
 )
 
 ZNANE=$(grep -v '^#' znane-bledy.txt 2>/dev/null | awk '{print $1}')
@@ -115,7 +117,7 @@ for t in "${TESTY[@]}"; do
   fi
 
   extra=""
-  [ "$name" = "ai-tlo-test" ] && extra="$RNN"
+  [ "$name" = "ai-tlo-test" ] || [ "$name" = "ai-krawedz-test" ] && extra="$RNN"
   # shellcheck disable=SC2086
   if ! $CXX $FLAGS "$name.cpp" $extra -o "$name" 2> "/tmp/$name.kompilacja"; then
     echo "| $name | **nie kompiluje sie** | | |" >> "$OUT"; zle=1; continue

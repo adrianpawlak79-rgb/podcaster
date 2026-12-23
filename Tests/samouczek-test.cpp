@@ -53,22 +53,24 @@ int main()
         check (t.step() == Step::Repeat, "od linii -> powtorz wers", name (t.step()));
         o.repeats = 1; o.pauses = 2; t.observe (o);
         check (t.step() == Step::EndRecording, "R -> zakoncz (pauza z R nie przeskakuje dalej)", name (t.step()));
-        o.screen = Screen::Mix; t.observe (o);
-        check (t.step() == Step::AbSwitch, "koniec nagrania -> od razu miks: przed/po", name (t.step()));
-        o.styles = 1; t.observe (o);
-        check (t.step() == Step::AbSwitch, "brzmienie nie zalicza przed/po", name (t.step()));
-        o.abToggles = 1; t.observe (o);
-        check (t.step() == Step::Style, "przed/po -> brzmienie", name (t.step()));
-        o.styles = 2; t.observe (o);
-        check (t.step() == Step::ToMix, "brzmienie -> akceptuje, miksuj calosc", name (t.step()));
         o.screen = Screen::Final; t.observe (o);
-        check (t.step() == Step::Listen, "miks calosci -> posluchaj calosci", name (t.step()));
+        check (t.step() == Step::Listen, "koniec nagrania -> od razu posluchaj i popraw", name (t.step()));
         o.cuts = 1; t.observe (o);
         check (t.step() == Step::Listen, "ciecie przed sluchaniem nie zalicza sluchania", name (t.step()));
         o.listens = 1; t.observe (o);
         check (t.step() == Step::Cut, "klik w fale -> wytnij", name (t.step()));
         o.cuts = 2; t.observe (o);
-        check (t.step() == Step::Save, "ciecie -> zapisz odcinek", name (t.step()));
+        check (t.step() == Step::ToMix, "ciecie -> dalej: miks", name (t.step()));
+        o.screen = Screen::Mix; t.observe (o);
+        check (t.step() == Step::AbSwitch, "dalej: miks -> przed/po", name (t.step()));
+        o.styles = 1; t.observe (o);
+        check (t.step() == Step::AbSwitch, "brzmienie nie zalicza przed/po", name (t.step()));
+        o.abToggles = 1; t.observe (o);
+        check (t.step() == Step::Style, "przed/po -> brzmienie", name (t.step()));
+        o.styles = 2; t.observe (o);
+        check (t.step() == Step::Accept, "brzmienie -> akceptuje, miksuj calosc", name (t.step()));
+        o.accepts = 1; t.observe (o);
+        check (t.step() == Step::Save, "akceptacja -> miks calosci i zapis", name (t.step()));
         o.screen = Screen::Done; t.observe (o);
         check (t.step() == Step::Done, "zapis -> gotowe", name (t.step()));
         t.skip();
@@ -88,14 +90,26 @@ int main()
     {
         Tutorial t; Observation o; o.screen = Screen::Recording;
         t.begin (false, Step::Pause); t.observe (o);
-        o.screen = Screen::Mix; t.observe (o);
-        check (t.step() == Step::AbSwitch, "koniec nagrania w kroku pauzy -> miks", name (t.step()));
-        o.screen = Screen::Recording; t.observe (o);
-        check (t.step() == Step::AbSwitch, "powrot na nagranie nie cofa samouczka", name (t.step()));
         o.screen = Screen::Final; t.observe (o);
-        check (t.step() == Step::Listen, "miks calosci w kroku przed/po -> posluchaj calosci", name (t.step()));
+        check (t.step() == Step::Listen, "koniec nagrania w kroku pauzy -> posluchaj i popraw", name (t.step()));
+        o.screen = Screen::Recording; t.observe (o);
+        check (t.step() == Step::Listen, "powrot na nagranie nie cofa samouczka", name (t.step()));
+        o.screen = Screen::Mix; t.observe (o);
+        check (t.step() == Step::AbSwitch, "dalej: miks w kroku sluchania -> przed/po", name (t.step()));
+        o.screen = Screen::Final; t.observe (o);
+        check (t.step() == Step::AbSwitch, "powrot z miksu do odsluchu nie cofa samouczka", name (t.step()));
         o.screen = Screen::Done; t.observe (o);
-        check (t.step() == Step::Done, "zapis z posluchaj calosci -> gotowe", name (t.step()));
+        check (t.step() == Step::Done, "zapis z miksu -> gotowe", name (t.step()));
+    }
+
+    // ---- kolejnosc krokow (wlasciciel 29.11) ----------------------------------
+    {
+        const Step order[] = { Step::EndRecording, Step::Listen, Step::Cut, Step::ToMix, Step::AbSwitch,
+                               Step::Style, Step::Accept, Step::Save, Step::Done };
+        bool rising = true;
+        for (size_t i = 1; i < sizeof (order) / sizeof (order[0]); ++i) rising = rising && (int) order[i] == (int) order[i - 1] + 1;
+        check (rising, "posluchaj -> wytnij -> dalej: miks -> przed/po -> brzmienie -> akceptuje -> zapisz");
+        check (screenOf (Step::Cut) == Screen::Final && screenOf (Step::Style) == Screen::Mix, "ciecia przed miksem, brzmienie w miksie");
     }
 
     // ---- czynnosc sprzed wejscia w krok sie nie liczy -------------------------
@@ -133,10 +147,11 @@ int main()
         Step s = Step::Welcome; bool show = true;
         check (! Tutorial::load ("", false, s, show), "pusty zapis: nic do wznowienia");
         check (! Tutorial::load ("cos-nowego", false, s, show), "nieznany krok: nic do wznowienia");
-        check (Tutorial::load ("wytnij", true, s, show) && s == Step::ToMix && ! show, "posluchaj calosci z plikiem: od akceptacji miksu", name (s));
-        check (Tutorial::load ("wytnij", false, s, show) && s == Step::Prepare, "posluchaj calosci bez pliku: od przygotowania", name (s));
+        check (Tutorial::load ("wytnij", true, s, show) && s == Step::Cut && ! show, "posluchaj i popraw z plikiem: ten sam krok", name (s));
+        check (Tutorial::load ("wytnij", false, s, show) && s == Step::Prepare, "posluchaj i popraw bez pliku: od przygotowania", name (s));
         check (Tutorial::load ("pauza", true, s, show) && s == Step::Prepare, "nagranie nie przetrwa zamkniecia: przygotowanie", name (s));
-        check (Tutorial::load ("brzmienie;pokaz", true, s, show) && s == Step::Style && show, "miks: ten sam krok, tryb pokaz", name (s));
+        check (Tutorial::load ("brzmienie;pokaz", true, s, show) && s == Step::ToMix && show, "miks (liczy sie od nowa): od dalej: miks, tryb pokaz", name (s));
+        check (Tutorial::load ("do-miksu", true, s, show) && s == Step::ToMix, "stary klucz akceptacji: od dalej: miks", name (s));
         check (Tutorial::load ("sprzet", false, s, show) && s == Step::Hardware, "sprzet: ten sam krok", name (s));
         check (Tutorial::load ("gotowe", true, s, show) && s == Step::Done, "gotowe: gotowe", name (s));
         check (Tutorial::load ("koniec", false, s, show) && s == Step::Finish, "koniec bez pliku: zakonczenie", name (s));
@@ -146,10 +161,11 @@ int main()
         for (int i = 0; i < stepCount(); ++i) { Step x; all = all && stepFromKey (keyOf ((Step) i), x) && x == (Step) i; }
         check (all, "nazwy krokow w obie strony");
 
-        Tutorial t; Observation o; o.screen = Screen::Mix;
-        t.begin (false, Step::Style); t.observe (o);
+        Tutorial t; Observation o; o.screen = Screen::Final;
+        t.begin (false, Step::Cut); t.observe (o);
         Step r; bool sh;
-        check (Tutorial::load (t.save(), true, r, sh) && r == Step::Style, "zapis -> odczyt -> ten sam krok", t.save());
+        check (Tutorial::load (t.save(), true, r, sh) && r == Step::Cut, "zapis -> odczyt -> ten sam krok", t.save());
+
     }
 
     std::printf (fails == 0 ? "\nWSZYSTKO OK\n" : "\nBLEDY: %d\n", fails);

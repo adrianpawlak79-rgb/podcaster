@@ -33,6 +33,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Tag zgodny z wersja w CMakeLists.txt
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          wersja=$(sed -n 's/^project(ZieloneSwiatlo VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "${GITHUB_REF_NAME#v}" != "$wersja" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME nie pasuje do wersji $wersja z CMakeLists.txt. Podbij wersje, scal do main i dopiero potem taguj."
+            exit 1
+          fi
+
       - name: Narzedzia
         run: |
           sudo apt-get update -q
@@ -90,7 +99,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cat > opis.md <<'OPIS'
+          Instalator programu Zielone światło dla Windows 10 i 11. Pobierz plik `Zielone-swiatlo-…-instalator.exe` i uruchom go (nie wymaga uprawnień administratora).
+
+          **Jeśli Windows pokaże niebieskie okno „System Windows ochronił ten komputer”:** program nie ma jeszcze podpisu cyfrowego. Kliknij „Więcej informacji”, a potem „Uruchom mimo to”.
+
+          Nagrania zostają w folderze Muzyka\Zielone swiatlo, także po odinstalowaniu. Licencje składników: plik LICENCJE.txt w folderze programu.
+          OPIS
           gh release create "$GITHUB_REF_NAME" wydanie/Zielone-swiatlo-*-instalator.exe \
             --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "Zielone swiatlo ${GITHUB_REF_NAME#v}" \
-            --notes "Instalator dla Windows. Jesli SmartScreen pokaze ostrzezenie: Wiecej informacji, Uruchom mimo to (program nie jest jeszcze podpisany)."
+            --title "Zielone światło ${GITHUB_REF_NAME#v}" \
+            --notes-file opis.md

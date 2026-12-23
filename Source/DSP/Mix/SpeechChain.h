@@ -354,6 +354,7 @@ public:
             if (ai::denoise (clean, sr, params.aiDryDb))
             {
                 auto r = renderCore (clean, out);
+                ai::addRoomTone (out, sr);
                 r.lufsBefore = measureLufs (in);
                 r.peakBefore = measurePeak (in);
                 r.aiDenoised = true;
@@ -615,6 +616,10 @@ public:
         // jesli przekracza sufit, obnizamy sufit o nadwyzke i powtarzamy. Petla
         // i tak juz chodzi po glosnosc.
         double extraMarginDb = 0.0;
+        // Cel 0,1 dB pod sufitem: tolerancja 0,05 dB ponizej i inny pomiar
+        // (8x nadprobkowanie) dawaly -0,955 dBTP przy suficie -1 (raport
+        // audio 29.11, 20 min Studyjny).
+        const double tpTarget = params.ceilingDbTp - 0.1;
 
         for (int pass = 0; pass < 10; ++pass)
         {
@@ -623,7 +628,7 @@ public:
             for (size_t i = 0; i < n; ++i)
                 out[i] = stage[i] * g;
 
-            limiter.params.ceilingDb = (float) (params.ceilingDbTp - extraMarginDb);
+            limiter.params.ceilingDb = (float) (tpTarget - extraMarginDb);
             limiter.prepare (sr, 1);
 
             const size_t delay = (size_t) limiter.latencySamples();
@@ -634,7 +639,7 @@ public:
             std::move (out.begin() + (ptrdiff_t) delay, out.end(), out.begin());
             out.resize (n);
 
-            const double overTp = measurePeak (out) - params.ceilingDbTp;
+            const double overTp = measurePeak (out) - tpTarget;
 
             if (overTp > 0.05)
             {

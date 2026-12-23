@@ -313,6 +313,19 @@ public:
         props.saveIfNeeded();
     }
 
+    /** Karta "Przed nagraniem" (wylacz TV, wycisz telefon, sprawdz cisze)
+        przed kazdym nagraniem. Domyslnie tak; "Nie pokazuj przy kazdym nagraniu". */
+    bool showBeforeRecording() const
+    {
+        return props.getUserSettings()->getBoolValue ("showBeforeRecording", true);
+    }
+
+    void setShowBeforeRecording (bool v)
+    {
+        props.getUserSettings()->setValue ("showBeforeRecording", v);
+        props.saveIfNeeded();
+    }
+
     //==========================================================================
     // ---- nagrania --------------------------------------------------------------
 

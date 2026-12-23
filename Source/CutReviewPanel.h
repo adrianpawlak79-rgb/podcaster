@@ -71,7 +71,7 @@ public:
     {
         g.setColour(Ink::panel()); g.fillRoundedRectangle(getLocalBounds().toFloat(), 6);
         g.setColour(Ink::textNow()); g.setFont(juce::Font(zs::type::body, juce::Font::bold));
-        g.drawText(tr("Po R: ") + places((int)list.size()) + tr(" do sprawdzenia"),
+        g.drawText(tr("Powtórzone wersy: ") + places((int)list.size()) + tr(" do sprawdzenia"),
                    getLocalBounds().reduced(8).removeFromTop(28), juce::Justification::centredLeft);
         const auto area = getLocalBounds().reduced(8).withTrimmedBottom(36 + 3);
         zs::ScreenFrame::wrapped(g, hint(), area.withTop(area.getBottom() - hintHeight(area.getWidth())),

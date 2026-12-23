@@ -84,7 +84,12 @@ struct DenoiseState {
   kiss_fft_cpx delayed_P[FREQ_SIZE];
   float delayed_Ex[NB_BANDS], delayed_Ep[NB_BANDS];
   float delayed_Exp[NB_BANDS];
-
+  /* Zielone swiatlo: zs_rnnoise_tune() */
+  float zs_release;
+  int zs_hold;
+  float zs_hold_vad;
+  float zs_peak[NB_BANDS];
+  int zs_left[NB_BANDS];
 };
 
 static void compute_band_energy(float *bandE, const kiss_fft_cpx *X) {
@@ -285,6 +290,7 @@ int rnnoise_get_frame_size(void) {
 
 int rnnoise_init(DenoiseState *st, RNNModel *model) {
   memset(st, 0, sizeof(*st));
+  st->zs_release = .6f;
 #if !TRAINING
   if (model != NULL) {
     WeightArray *list;
@@ -307,6 +313,16 @@ int rnnoise_init(DenoiseState *st, RNNModel *model) {
   (void)model;
 #endif
   return 0;
+}
+
+/* Zielone swiatlo (dopisane, nie z xiph): wolniejsze opadanie wzmocnien
+   pasm (release na ramke 10 ms; oryginal .6) i przytrzymanie szczytu przez
+   hold_frames ramek po pewnej mowie (vad >= hold_vad; oryginal 0 ramek).
+   Bez wywolania dziala jak oryginal. Pomiar: Source/DSP/Mix/AiDenoise.h. */
+void zs_rnnoise_tune(DenoiseState *st, float release, int hold_frames, float hold_vad) {
+  st->zs_release = release;
+  st->zs_hold = hold_frames;
+  st->zs_hold_vad = hold_vad;
 }
 
 DenoiseState *rnnoise_create(RNNModel *model) {
@@ -478,9 +494,14 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
 #endif
     rnn_pitch_filter(st->delayed_X, st->delayed_P, st->delayed_Ex, st->delayed_Ep, st->delayed_Exp, g);
     for (i=0;i<NB_BANDS;i++) {
-      float alpha = .6f;
+      float alpha = st->zs_release;
       /* Cap the decay at 0.6 per frame, corresponding to an RT60 of 135 ms.
          That avoids unnaturally quick attenuation. */
+      /* Zielone swiatlo: przytrzymanie szczytu wzmocnienia pasma przez
+         zs_hold ramek, gdy siec jest pewna mowy (vad >= zs_hold_vad). */
+      if (g[i] >= st->zs_peak[i]) { st->zs_peak[i] = g[i]; st->zs_left[i] = vad_prob >= st->zs_hold_vad ? st->zs_hold : 0; }
+      else if (st->zs_left[i] > 0) { st->zs_left[i]--; g[i] = st->zs_peak[i]; }
+      else st->zs_peak[i] = g[i];
       g[i] = MAX16(g[i], alpha*st->lastg[i]);
       /* Compensate for energy change across frame when computing the threshold gain.
          Avoids leaking noise when energy increases (e.g. transient noise). */

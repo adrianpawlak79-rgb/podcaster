@@ -204,6 +204,14 @@ int main()
         cw.getSiblingFile ("Odcinek poprawka_2026-11-27.wersy.txt").replaceWithText ("");
         dir.getChildFile ("Odcinek_2026-11-27__miks.wav").replaceWithText ("stary miks");
         dir.getChildFile ("Odcinek_2026-11-27__miks.mp3").replaceWithText ("stary miks");
+        // nowy zapis: "Gotowe odcinki/Odcinek.mp3" + lista przy nagraniu (FinishedFiles.h)
+        const auto doneDir = zs::gotowe::folderFor (ow);
+        doneDir.createDirectory();
+        const auto doneMp3 = doneDir.getChildFile ("Odcinek.mp3");
+        doneMp3.replaceWithText ("gotowy");
+        zs::gotowe::remember (ow, { doneMp3 });
+        ok (zs::gotowe::hasMix (ow) && zs::gotowe::listed (ow).size() == 1,
+            "gotowe: lista przy nagraniu");
 
         // z podkladem dlugosc musi sie zgadzac: 1,5 s poprawki na 2,0 s fragmentu -> odmowa, nic nie ruszone
         const auto refused = zs::replaceRecordedRange (ow, cw, 0.5, 2.5, true);
@@ -230,13 +238,30 @@ int main()
         ok (! cw.existsAsFile() && ! cw.getSiblingFile ("Odcinek poprawka_2026-11-27.wersy.txt").existsAsFile()
                 && r.correctionCopy.existsAsFile() && r.correctionCopy.getParentDirectory().getFileName() == "surowe",
             "podmiana: plik poprawki przeniesiony do 'surowe' (nie ma go na liscie nagran)");
-        ok (r.staleMixes == 2 && ! dir.getChildFile ("Odcinek_2026-11-27__miks.wav").existsAsFile()
+        ok (! doneMp3.existsAsFile() && ! zs::gotowe::sidecar (ow).existsAsFile() && ! zs::gotowe::hasMix (ow),
+            "podmiana: gotowy odcinek sprzed poprawki odsuniety do 'surowe'");
+        ok (r.staleMixes == 3 && ! dir.getChildFile ("Odcinek_2026-11-27__miks.wav").existsAsFile()
                 && ! dir.getChildFile ("Odcinek_2026-11-27__miks.mp3").existsAsFile(),
             "podmiana: stary miks (wav i mp3) przeniesiony do 'surowe'");
         ok (dir.findChildFiles (juce::File::findFiles, false, "*.tmp*").isEmpty(), "podmiana: brak plikow tymczasowych");
         ok (dir.findChildFiles (juce::File::findFiles, false, "Odcinek*").size() == 2,
             "podmiana: w folderze nagran zostaje tylko nagranie i jego zapis wersow");
 
+        {
+            namespace G = zs::gotowe;
+            const auto sn = G::safeName (juce::String::fromUTF8 ("Rozmowa: \"Żółć\" / 2?"));
+            ok (! sn.containsAnyOf ("\\/:*?\"<>|") && sn.contains (juce::String::fromUTF8 ("Żółć")),
+                "gotowe: nazwa bez znakow zakazanych w Windows");
+            ok (G::safeName (juce::String::fromUTF8 ("Żółć.  ")) == juce::String::fromUTF8 ("Żółć") && G::safeName ("") == "Odcinek",
+                "gotowe: polskie litery zostaja, bez kropki na koncu, pusta -> Odcinek");
+            const auto fd = dir.getChildFile ("kolizja"); fd.createDirectory();
+            ok (G::freeTarget (fd, "A").getFileName() == "A.wav", "gotowe: bez kolizji bez numeru");
+            fd.getChildFile ("A.mp3").replaceWithText ("x");
+            ok (G::freeTarget (fd, "A").getFileName() == "A (2).wav", "gotowe: kolizja -> (2)");
+            ok (G::titleFromRecording (juce::File ("/x/Odcinek 5_2026-11-28_10-15-00(2).wav")) == "Odcinek 5",
+                "gotowe: tytul z nagrania z numerem kolizji");
+            fd.deleteRecursively();
+        }
         // z podkladem (stala dlugosc): blok nagrany przed rozbiegiem (QA W6)
         // pomijany — poprawka = ten sam sinus po 512 probkach smieci
         const auto lw = dir.getChildFile ("Lead_2026-11-27.wav");
@@ -253,6 +278,93 @@ int main()
             for (size_t i = 0; i < orig.size(); ++i) worst = std::max (worst, (double) std::abs (lt.mono[i] - orig[i]));
         }
         ok (worst < 1e-5, "podmiana z podkladem: probki sprzed rozbiegu pominiete, wynik = oryginal");
+        ok (refused.error.contains (juce::String::fromUTF8 ("krótsza")),
+            "podmiana: komunikat bledu z polskimi znakami (UTF-8)");
+
+        // QA B1: nagranie po przycieciu ciszy mono 24-bit, poprawka z wejscia
+        // stereo 32-bit float -> poprawka sprowadzona do mono, podmiana sie udaje
+        const auto writeAny = [&] (const juce::File& f, const std::vector<float>& l, const std::vector<float>& r2,
+                                   int chans, int bits, double rate)
+        {
+            juce::WavAudioFormat fmt;
+            std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (f.createOutputStream().release(), rate, (unsigned) chans, bits, {}, 0));
+            const float* p[2] = { l.data(), r2.data() };
+            w->writeFromFloatArrays (p, chans, (int) l.size());
+        };
+        const auto mw = dir.getChildFile ("Mono_2026-11-29.wav");
+        const auto mc = dir.getChildFile ("Mono poprawka_2026-11-29.wav");
+        std::vector<float> slice (orig.begin() + (long) sr, orig.begin() + (long) (2 * sr));
+        writeAny (mw, orig, orig, 1, 24, sr);
+        writeAny (mc, slice, slice, 2, 32, sr);
+        const auto mr = zs::replaceRecordedRange (mw, mc, 1.0, 2.0, true);
+        zs::LoadedTake mt; juce::String merr;
+        double mworst = 1.0;
+        const bool mload = mr.applied && zs::loadTake (mw, mt, merr);
+        if (mload && mt.mono.size() == orig.size())
+        {
+            mworst = 0.0;
+            for (size_t i = 0; i < orig.size(); ++i) mworst = std::max (mworst, (double) std::abs (mt.mono[i] - orig[i]));
+        }
+        ok (mr.applied, "B1: oryginal mono 24-bit + poprawka stereo float -> podmiana sie udaje (" + mr.error + ")");
+        ok (mload && mt.channels == 1 && mt.bits == 24 && mt.mono.size() == orig.size(),
+            "B1: wynik mono 24-bit, dlugosc bez zmian");
+        ok (mworst < 1e-4, "B1: wyrownanie - wynik = oryginal (roznica " + juce::String (mworst, 7) + ")");
+
+        // dowolna dlugosc + stereo oryginal z poprawka mono 44,1 kHz
+        const auto sw = dir.getChildFile ("Stereo_2026-11-29.wav");
+        const auto sc = dir.getChildFile ("Stereo poprawka_2026-11-29.wav");
+        std::vector<float> c441 ((size_t) (44100 * 1.5));
+        for (size_t i = 0; i < c441.size(); ++i) c441[i] = (float) (0.2 * std::sin (2 * M_PI * 220.0 * i / 44100.0));
+        writeAny (sw, orig, orig, 2, 24, sr);
+        writeAny (sc, c441, c441, 1, 16, 44100.0);
+        const auto sres = zs::replaceRecordedRange (sw, sc, 1.0, 2.0, false);
+        zs::LoadedTake st; juce::String serr;
+        const bool sload = sres.applied && zs::loadTake (sw, st, serr);
+        ok (sload && st.channels == 2 && st.bits == 24 && std::abs (st.sr - sr) < 0.1
+                && st.mono.size() == orig.size() - (size_t) sr + (size_t) (sr * 1.5),
+            "poprawka mono 44,1 kHz w nagraniu stereo 48 kHz: 2 kanaly, dlugosc 3,5 s");
+        bool same = sload;
+        for (int i = 0; same && i < st.buf.getNumSamples(); ++i) same = st.buf.getSample (0, i) == st.buf.getSample (1, i);
+        ok (same, "poprawka mono w obu kanalach");
+
+        // QA W2: zapis zmian z pamieci zachowuje kanaly i format oryginalu
+        const auto ew = dir.getChildFile ("Edycja_2026-11-29.wav");
+        const auto et = dir.getChildFile ("Edycja_2026-11-29.zmiany.tmp.wav");
+        std::vector<float> left (orig), right (orig.size());
+        for (size_t i = 0; i < right.size(); ++i) right[i] = (float) (0.3 * std::sin (2 * M_PI * 330.0 * i / sr));
+        writeAny (ew, left, right, 2, 32, sr);
+        std::vector<zs::DiskEdit> edits { { 2.5, 3.0, false }, { 0.0, 0.4, false }, { 1.0, 1.2, true } };
+        zs::LoadedTake src; juce::String eerr;
+        zs::loadTake (ew, src, eerr);
+        std::vector<float> monoNow = src.mono;
+        for (const auto& e : edits)
+        {
+            if (e.mute) tw::BackingEdit::muteRange (monoNow, sr, e.from, e.to);
+            else { std::vector<float> o; zs::cutRange (monoNow, sr, e.from, e.to, o); monoNow = o; }
+        }
+        const bool wroteEdit = zs::writeEditedTake (ew, et, monoNow, sr, edits, eerr);
+        zs::LoadedTake ed;
+        const bool edLoad = wroteEdit && zs::loadTake (et, ed, eerr);
+        ok (edLoad && ed.channels == 2 && ed.bits == 32 && std::abs (ed.sr - sr) < 0.1 && ed.mono.size() == monoNow.size(),
+            "zapis zmian: stereo 32-bit zostaje stereo 32-bit, dlugosc jak w pamieci");
+        double ewDiff = 0.0, lrDiff = 0.0;
+        for (size_t i = 0; edLoad && i < monoNow.size(); ++i)
+        {
+            ewDiff = std::max (ewDiff, (double) std::abs (ed.mono[i] - monoNow[i]));
+            lrDiff = std::max (lrDiff, (double) std::abs (ed.buf.getSample (0, (int) i) - ed.buf.getSample (1, (int) i)));
+        }
+        ok (edLoad && ewDiff < 1e-5 && lrDiff > 0.1, "zapis zmian: srednia kanalow = pamiec, kanaly rozne (stereo nie przepada)");
+        const auto mono24 = dir.getChildFile ("Edycja24_2026-11-29.wav");
+        writeAny (mono24, orig, orig, 1, 24, sr);
+        zs::LoadedTake m24; juce::String m24err;
+        zs::loadTake (mono24, m24, m24err);
+        std::vector<float> m24now; zs::cutRange (m24.mono, sr, 0.0, 0.4, m24now);
+        const auto m24tmp = dir.getChildFile ("Edycja24.zmiany.tmp.wav");
+        zs::LoadedTake m24out;
+        ok (zs::writeEditedTake (mono24, m24tmp, m24now, sr, { { 0.0, 0.4, false } }, m24err)
+                && zs::loadTake (m24tmp, m24out, m24err) && m24out.channels == 1 && m24out.bits == 24
+                && m24out.mono.size() == m24now.size(),
+            "zapis zmian: mono 24-bit zostaje mono 24-bit");
     }
 
     dir.deleteRecursively();

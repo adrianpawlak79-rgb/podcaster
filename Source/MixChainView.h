@@ -135,8 +135,12 @@ public:
             g.fillEllipse (top.removeFromLeft (8).withSizeKeepingCentre (7, 7).toFloat());
             top.removeFromLeft (7);
             g.setColour (on || used (i) ? I::textNow() : I::textNext());
-            g.setFont (juce::Font (zs::type::small, juce::Font::bold));
-            g.drawText (PL (mix::stageName (s)), top, juce::Justification::centredLeft, true);
+            const juce::Font titleFont (zs::type::small, juce::Font::bold);
+            g.setFont (titleFont);
+            // w malym oknie (960x640) caly tytul zamiast „Usuwanie t…” (audyt 29.11)
+            auto title = PL (mix::stageName (s));
+            if (titleFont.getStringWidth (title) > top.getWidth() && s == mix::Stage::TloAI) title = PL ("Tło (AI)");
+            g.drawText (title, top, juce::Justification::centredLeft, true);
 
             auto valueRow = in.removeFromTop (compact ? 0 : 20);
             g.setFont (juce::Font (zs::type::tiny));

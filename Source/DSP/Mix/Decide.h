@@ -508,8 +508,14 @@ public:
         po miksie), RNNoise zdejmuje je o kolejne 8-25 dB; przy 45 dB i wiecej
         nasz tor juz nie odszumia wcale. Tor z AI wobec toru bez niego
         (Tests/ai-tlo-test.cpp, telewizor 25 dB pod mowa): tlo w pauzach
-        nizej o 2,9 dB (glos espeak), 6,3 i ponad 10 dB (prawdziwe czytanie). */
-    static constexpr double aiBelowSpeechDb = 35.0;
+        nizej o 2,9 dB (glos espeak), 6,3 i ponad 10 dB (prawdziwe czytanie).
+        Prog 42, nie 35 (raport audio 29.11, B1): typowa pauza (mediana
+        pauzLevel) pokazuje telewizor -25 dB pod mowa jako 30,7-35,4 dB, a
+        -30 dB jako 35,3-39,0 dB (9 glosow: 6 lektorow, K, M, espeak klatt);
+        przy 35 K_A i wszystkie -30 zostawaly bez AI. Cichy pokoj (szum 50 dB
+        pod mowa): 52,4-54,5 dB, nagrania lektorow z wlasnym szumem 44,6-46,6
+        dB — dalej bez AI (Tests/ai-krawedz-test.cpp). */
+    static constexpr double aiBelowSpeechDb = 42.0;
 
     static void aiBackground (const Wish& wish, double headroom, Decision& d)
     {
@@ -518,10 +524,16 @@ public:
         if (! ai::available() || ! wish.studio || wish.style == Style::Delikatny) return;
         if (d.noiseFloorDb < -100.0 || headroom >= aiBelowSpeechDb) return;
         p.useAiDenoise = true;
+        // Oddechy sciszyla juz siec (to dla niej szum). Sciszanie oddechow po
+        // niej bralo koncowki slow za oddechy: z nim 2/148 koncowek > 6 dB
+        // ciszej, bez niego 0/148 (6 lektorow z telewizorem, raport W1).
+        p.useBreath = false;
+        d.because.erase (std::remove_if (d.because.begin(), d.because.end(),
+            [] (const std::string& l) { return l.rfind ("Oddechy ściszone", 0) == 0; }), d.because.end());
         char b[300];
         std::snprintf (b, sizeof (b),
             "Usuwanie tła (AI) przed całym torem: tło w pauzach jest tylko %.0f dB pod mową "
-            "(włączam poniżej %.0f dB).", headroom, aiBelowSpeechDb);
+            "(włączam poniżej %.0f dB). Oddechy ścisza sieć.", headroom, aiBelowSpeechDb);
         d.because.insert (d.because.begin(), b);
     }
 

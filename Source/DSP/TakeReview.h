@@ -570,12 +570,10 @@ public:
 
                 if (n == 1)
                     std::snprintf (b, sizeof (b),
-                        "Miks jest gotowy. Posłuchaj jednego miejsca na osi (%s) — "
-                        "nie wymaga poprawki.", atTime (first).c_str());
+                        "Odcinek gotowy. Jeśli chcesz, posłuchaj jednego miejsca (%s).", atTime (first).c_str());
                 else
                     std::snprintf (b, sizeof (b),
-                        "Miks jest gotowy. Posłuchaj %d miejsc na osi (pierwsze %s) — "
-                        "nie wymagają poprawki.", n, atTime (first).c_str());
+                        "Odcinek gotowy. Jeśli chcesz, posłuchaj %d miejsc (pierwsze %s).", n, atTime (first).c_str());
                 return b;
             }
 

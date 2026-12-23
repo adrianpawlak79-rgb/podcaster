@@ -53,6 +53,7 @@
 #include "Settings.h"
 #include "Look.h"
 #include "VoskEngine.h"
+#include "QuietCheck.h"
 #include "Trace.h"
 
 //==============================================================================
@@ -100,14 +101,17 @@ public:
         backButton.onClick=[this] { if(!recorder.isRecording() && onClose)onClose(); };
         smallerButton.setButtonText(PL("A−"));smallerButton.onClick=[this]{zoom(-.1f);};
         largerButton.setButtonText("A+");largerButton.onClick=[this]{zoom(.1f);};
-        previousButton.setButtonText(PL("Wstecz")); previousButton.setTooltip (PL ("Cofnij tekst o kilka wersów (↑)"));
-        previousButton.onClick=[this]{nudge(-4);};
-        nextButton.setButtonText(PL("Dalej")); nextButton.setTooltip (PL ("Przewiń tekst o kilka wersów (↓)"));
-        nextButton.onClick=[this]{nudge(4);};
+        // Przewijanie TEKSTU, nie kroki programu (audyt 29.11: "Wstecz/Dalej"
+        // przy "Nagraj" wygladaly jak nawigacja — "czego dalej?")
+        previousButton.setButtonText(navPrevFull); previousButton.setTooltip (PL ("Przewiń tekst o jeden wers w górę (strzałka w górę albo kółko myszy)"));
+        previousButton.onClick=[this]{nudge(-1);};
+        nextButton.setButtonText(navNextFull); nextButton.setTooltip (PL ("Przewiń tekst o jeden wers w dół (strzałka w dół albo kółko myszy)"));
+        nextButton.onClick=[this]{nudge(1);};
         mirrorButton.setButtonText(PL("Lustro"));mirrorButton.onClick=[this]{mirror=!mirror;settings.setMirrored(mirror);repaint();};
         for(auto* b:{&backButton,&smallerButton,&largerButton,&previousButton,&nextButton,&mirrorButton})addAndMakeVisible(b);
         setupTransport();
         addAndMakeVisible (stripTip);
+        setupBeforeCard();
         setWantsKeyboardFocus (true);
         startTimerHz (30);
     }
@@ -147,12 +151,24 @@ public:
     juce::String sourceTextUtf8() const { return juce::String::fromUTF8 (script.source().c_str()); }
     bool isReplacement() const noexcept { return replacementMode; }
     const std::vector<tw::LineMark>& replacementMarks() const noexcept { return lineLog.marks(); }
-    void configureReplacement (std::vector<float> audio, double rate, double from, double to, int firstWord)
+    /** Poprawka fragmentu: przed startem jak pauza w zwyklym nagraniu (wlasciciel
+        29.11) — czerwona linia w proponowanym miejscu, klik w wers albo fale
+        ja przesuwa (nie dalej niz koniec zaznaczenia, wczesniej wolno),
+        "Odtworz" gra od chwili przed linia, start dopiero "Nagraj poprawke".
+        marks: wersy nagrania (.wersy.txt) — gdzie zaczyna sie kliknięty wers. */
+    void configureReplacement (std::vector<float> audio, double rate, double from, double to, int firstWord,
+                               std::vector<tw::LineMark> marks = {})
     {
         replacementMode = true; replacementAudio = std::move (audio); replacementRate = rate;
         replacementFrom = from; replacementTo = to; replacementFirstWord = juce::jmax (0, firstWord);
+        replacementLineMarks = std::move (marks);
         pz = {}; pz.on = true; pz.selected = true; pz.cutSec = from; pz.atSec = to;
         pz.history = replacementAudio; pz.historyStart = 0.0; pz.rate = rate; pz.viewEnd = to;
+        pz.cuts = tw::PauseCut::silences (pz.history, pz.rate, 0.0);
+        // dalej niz wers, w ktorym konczy sie zaznaczenie, wybrac nie mozna
+        for (const auto& m : replacementLineMarks) if (m.sec <= to - 0.05) pz.pausedWord = juce::jmax (pz.pausedWord, m.firstWord);
+        replacementViewFrom = juce::jmax (0.0, from - pauseViewSec * 0.6);
+        replacementViewTo = juce::jmin ((double) replacementAudio.size() / juce::jmax (1.0, rate), to + pauseViewSec * 0.4);
         if (! spans.empty() && ! lines.empty())
         {
             shownLine = lineOfWord (replacementFirstWord);
@@ -160,14 +176,27 @@ public:
             follower.jumpToWord (word); words.jumpTo (word, 0.0);
             scrollNow = scrollTarget = (float) shownLine;
         }
-        refreshControls(); repaint();
+        refreshControls(); updateTransport(); repaint();
         tRecord.setButtonText (PL ("Nagraj poprawkę"));
-        tRecord.setTooltip (PL ("Nagraj poprawkę zaznaczonego fragmentu"));
+        tRecord.setTooltip (PL ("Nagraj poprawkę: od czerwonej linii do końca zaznaczenia (rozbieg i odliczanie)"));
+
         layoutTransport();      // dluzszy napis — szerszy przycisk
     }
+    /** Gdzie zaczyna sie poprawka (czerwona linia) — MainComponent czyta to przy starcie. */
+    double replacementStart() const noexcept { return replacementFrom; }
+    /** --preview-ui poprawka-linia: linia przesunieta wczesniej, jak po kliknieciu fali. */
+    void previewReplacementLine (double t)
+    {
+        if (! replacementMode) return;
+        pz.cutSec = replacementFrom = juce::jlimit (0.0, replacementTo - 0.3, t);
+        replacementViewFrom = juce::jmin (replacementViewFrom, juce::jmax (0.0, replacementFrom - 5.0));
+        refreshControls(); repaint();
+    }
+    /** Przed startem poprawki: czy wolno jeszcze przesuwac linie. */
+    bool replacementPicking() const noexcept { return replacementMode && pz.on && countdownStart < 0.0 && ! recorder.isRecording(); }
     void clearReplacement()
     {
-        replacementMode = false; replacementAudio.clear(); pz = {}; countdownStart = -1.0;
+        replacementMode = false; replacementAudio.clear(); replacementLineMarks.clear(); pz = {}; countdownStart = -1.0;
         recorder.playPreRoll ({}); refreshControls(); repaint();
     }
     void startReplacementPreRoll()
@@ -180,7 +209,8 @@ public:
         recorder.playPreRoll (std::move (audio));
         countdownStart = juce::Time::getMillisecondCounterHiRes();
         countdownTotal = countdown.totalFor ((double) count / juce::jmax (1.0, replacementRate));
-        preRoll = {}; repaint();
+        preRoll = {}; updateTransport(); repaint();
+
     }
     bool replacementCountdownElapsed() const
     { return countdownStart >= 0.0 && (juce::Time::getMillisecondCounterHiRes() - countdownStart) / 1000.0 >= countdownTotal; }
@@ -282,6 +312,20 @@ public:
         const bool visible = !recorder.isRecording() && ! noText();
         for (auto* b : { &backButton, &smallerButton, &largerButton, &previousButton, &nextButton, &mirrorButton })
             b->setVisible (visible);
+        // Poprawka: jedno wyjscie "Anuluj poprawkę" (audyt 29.11), bez przewijania
+        // tekstu w transporcie — wers wybiera sie klikiem albo strzalkami
+        const juce::String back = replacementMode ? PL ("Anuluj poprawkę") : PL ("Wróć");
+        if (backButton.getButtonText() != back)
+        {
+            backButton.setButtonText (back);
+            backButton.setTooltip (replacementMode ? PL ("Wróć do „Posłuchaj i popraw” bez zmian (Esc)") : juce::String());
+            resized();
+        }
+        backButton.setVisible (! recorder.isRecording() && (! noText() || replacementMode));
+        previousButton.setVisible (visible && ! replacementMode);
+        nextButton.setVisible (visible && ! replacementMode);
+        tRepeat.setVisible (! replacementMode);
+        refreshBeforeCard();
     }
 
     /* ==== Transport jak w DAW (Adrian 13.10) ==================================
@@ -320,10 +364,23 @@ public:
     bool isPausedView() const noexcept { return pz.on; }
     /** Dla prawego panelu (MainComponent): czas nagrania — na pauzie miejsce
         pauzy — i ktory wers z ilu (przeglad ekranu nagrania 24.10). */
-    double clockSeconds() const { return pz.on ? pz.atSec : recorder.recordedSeconds(); }
+    double clockSeconds() const { return pz.on ? pz.atSec : previewClockSec >= 0.0 ? previewClockSec : recorder.recordedSeconds(); }
+    /** --preview-ui prompter-rec: zegar jak po kilku sekundach nagrania (bez karty
+        dzwiekowej nic nie przybywa i zrzut pokazywal REC przy 00:00). */
+    void previewClock (double sec) { previewClockSec = sec; repaint(); }
     bool   isResuming() const noexcept { return pz.resuming; }
-    int    lineNow() const noexcept   { return lines.empty() ? 0 : juce::jlimit (0, (int) lines.size() - 1, shownLine); }
-    int    lineTotal() const noexcept { return (int) lines.size(); }
+    int    lineNow()   { ensureLines(); return lines.empty() ? 0 : juce::jlimit (0, (int) lines.size() - 1, shownLine); }
+    /** Wersy powstaja przy rysowaniu promptera. Panel boczny rysuje sie
+        wczesniej (rodzic przed dzieckiem) i dostawal 0 — "TEKST: bez tekstu"
+        przy widocznym tekscie (audyt 29.11). Teraz liczone na zadanie. */
+    int    lineTotal() { ensureLines(); return (int) lines.size(); }
+    void ensureLines()
+    {
+        if (! layoutDirty || getWidth() <= 0 || getHeight() <= 0) return;
+        juce::Image img (juce::Image::ARGB, 1, 1, true);
+        juce::Graphics tmp (img);
+        rebuildLines (tmp);
+    }
 
     /** Liczniki czynnosci dla samouczka (Tutorial.h). Tylko rosna; nic poza
         samouczkiem ich nie czyta, nagrywania nie zmieniaja. */
@@ -356,6 +413,21 @@ public:
     void selectLine (int line, bool preview = true)
     {
         if (! pz.on || pz.resuming || line < 0 || line >= (int) lines.size()) return;
+        if (replacementMode)
+        {
+            if (! replacementPicking()) return;
+            if (pz.pausedWord >= 0 && lines[(size_t) line].firstWord > pz.pausedWord) { pz.ahead = true; repaint(); return; }
+            // poczatek wersu z .wersy.txt, linia w ciszy tuz przed nim
+            double est = -1.0;
+            for (const auto& m : replacementLineMarks)
+                if (m.firstWord == lines[(size_t) line].firstWord && m.sec < pz.atSec) est = m.sec;
+            if (est < 0.0) { repaint(); return; }      // tego wersu nie ma w zapisie nagrania
+            double cut = -1.0;
+            for (auto c : pz.cuts) if (c >= est - tw::PauseCut::nearSec && c <= est + 0.1) cut = c;
+            if (cut < 0.0) cut = tw::PauseCut::quietest (pz.history, pz.rate, 0.0, est - tw::PauseCut::nearSec, est + 0.1);
+            setSelection (cut >= 0.0 ? cut : est, line, preview);
+            return;
+        }
         // dalej niz wers z chwili pauzy nie ma czego nagrywac od nowa (porownanie
         // po slowie: po pierwszym wyborze shownLine stoi juz na wybranym wersie)
         // (przeklikanie 25.10: klik w taki wers nic nie robil i wygladal na blad — mowimy dlaczego)
@@ -374,9 +446,18 @@ public:
     void selectTime (double t)
     {
         if (! pz.on || pz.resuming || (lines.empty() && ! noText())) return;
+        if (replacementMode && ! replacementPicking()) return;
         const double best = tw::PauseCut::nearest (t, pz.cuts, pz.atSec, pz.history, pz.rate, pz.historyStart);
         if (noText()) { setSelection (best, -1, true); return; }
         int line = shownLine;
+        if (replacementMode)
+        {
+            // wers, ktory czlowiek czytal w tym miejscu nagrania
+            int word = -1;
+            for (const auto& m : replacementLineMarks) if (m.sec <= best + 0.3) word = m.firstWord;
+            if (word >= 0 && ! spans.empty()) line = tw::lineOfWord (spans, word);
+        }
+        else
         for (const auto& h : heardWords)
             if (h.sec - tw::Punch().heardLagSec >= best - 0.05) { line = tw::lineOfWord (spans, h.word); break; }
         setSelection (best, juce::jlimit (0, juce::jmax (0, (int) lines.size() - 1), line), true);
@@ -384,6 +465,15 @@ public:
 
     void setSelection (double cut, int line, bool preview)
     {
+        if (replacementMode)
+        {
+            // poprawka: linia najpozniej chwile przed koncem zaznaczenia
+            if (cut > pz.atSec - 0.3) { pz.ahead = true; repaint(); return; }
+            cut = juce::jmax (0.0, cut);
+            replacementFrom = cut;
+            if (line >= 0 && line < (int) lines.size()) replacementFirstWord = lines[(size_t) line].firstWord;
+            if (cut < replacementViewFrom + 1.0) replacementViewFrom = juce::jmax (0.0, cut - 5.0);
+        }
         // bez tekstu (Adrian 25.10): linia tylko na fali, bez wersu
         if (noText())
         {
@@ -418,7 +508,7 @@ public:
     /** Odtworz na pauzie: od linii (3 s przed nia) albo kilka sekund przed pauza. */
     void togglePlay()
     {
-        if (! pz.on || pz.resuming) return;
+        if (! pz.on || pz.resuming || (replacementMode && ! replacementPicking())) return;
         if (pz.playStartMs >= 0.0) { recorder.playPreRoll ({}); pz.playStartMs = -1.0; updateTransport(); return; }
         // ze wskazana linia: tylko to, co zostanie przed nia (3 s), jak mowi opis;
         // dawniej gralo dalej przez pomylke az do pauzy (przeklikanie 25.10)
@@ -588,6 +678,181 @@ public:
         return L;
     }
 
+    //==========================================================================
+    /* Karta "Przed nagraniem" (wlasciciel 29.11, audyt P1 nr 7). Przed kazdym
+       nagraniem, tam gdzie po starcie bedzie fala — nie zaslania "Nagraj"
+       (transport jest pod nia). "Sprawdz cisze (3 s)" czyta ten sam poziom co
+       miernik (Recorder::inputLevel, bez zmian w Recorder.h); prog i jego
+       uzasadnienie w QuietCheck.h. Gdy karta wylaczona: ciagly pomiar przed
+       startem i mala podpowiedz przy glosnym tle. */
+    juce::TextButton quietButton, anywayButton;
+    juce::ToggleButton hideCardToggle;
+
+    /** Samouczek i inne dymki: karta nie moze sie z nimi gryzc. */
+    void setBeforeCardAllowed (bool allowed)
+    {
+        if (beforeCardAllowed == allowed) return;
+        beforeCardAllowed = allowed; refreshBeforeCard(); repaint();
+    }
+    bool beforeCardShown() const
+    {
+        return cardWanted && beforeCardAllowed && ! replacementMode && ! recorder.isRecording()
+            && ! pz.on && countdownStart < 0.0 && ! previewLive;
+    }
+    /** --preview-ui przed-nagraniem / -tlo: wynik sprawdzania bez mikrofonu. */
+    void previewBeforeCard (bool noisy)
+    {
+        cardWanted = true; quiet.start();
+        // odczyty miernika jak w Tests/cisza-test.cpp: -34 dBFS (telewizor) albo -56 dBFS
+        for (int i = 0; i < 100; ++i) quiet.add (noisy ? 0.02f : 0.0016f, 1.0 / 30.0);
+        refreshBeforeCard(); repaint();
+    }
+
+private:
+    zs::QuietCheck quiet;
+    zs::BackgroundWatch bgWatch;
+    bool bgWatchNoisy = false, beforeCardAllowed = true, cardWanted = true, cardRecWas = false;
+    float wheelAcc = 0.0f;
+    double previewClockSec = -1.0;
+    // bez strzalek-znakow: pismo programu nie ma ▲▼ (zrzut 29.11 — puste miejsce)
+    const juce::String navPrevFull { PL ("Poprzedni wers") }, navNextFull { PL ("Następny wers") };
+    const juce::String navPrevMid  { PL ("Wers wyżej") },     navNextMid  { PL ("Wers niżej") };
+    static constexpr const char* beforeText =
+        "Zanim zaczniesz: wyłącz telewizor, radio i muzykę  ·  zamknij okno  ·  wycisz telefon  ·  "
+        "załóż słuchawki  ·  mów ok. dłoń od mikrofonu.";
+
+    void setupBeforeCard()
+    {
+        cardWanted = settings.showBeforeRecording();
+        quietButton.setTooltip (PL ("Program posłucha mikrofonu przez 3 sekundy. W tym czasie nic nie mów."));
+        quietButton.onClick = [this] { quiet.start(); refreshBeforeCard(); repaint(); };
+        anywayButton.setButtonText (PL ("Nagrywaj mimo to"));
+        anywayButton.setTooltip (PL ("Zacznij nagranie mimo dźwięków w tle"));
+        anywayButton.onClick = [this] { if (! recorder.isRecording() && onStartStop) onStartStop(); };
+        hideCardToggle.setButtonText (PL ("Nie pokazuj przy każdym nagraniu"));
+        hideCardToggle.setTooltip (PL ("Karta zniknie od następnego nagrania. Włączysz ją z powrotem w Ustawieniach programu (plik ustawień) albo odznaczając tę opcję."));
+        hideCardToggle.setToggleState (! cardWanted, juce::dontSendNotification);
+        hideCardToggle.setColour (juce::ToggleButton::textColourId, Ink::textNext());
+        hideCardToggle.setColour (juce::ToggleButton::tickColourId, Ink::textNow());
+        hideCardToggle.setColour (juce::ToggleButton::tickDisabledColourId, Ink::textDim());
+        // zapis od razu, ale karta zostaje do startu — nie znika spod kursora
+        hideCardToggle.onClick = [this] { settings.setShowBeforeRecording (! hideCardToggle.getToggleState()); };
+        for (auto* c : { (juce::Component*) &quietButton, (juce::Component*) &anywayButton, (juce::Component*) &hideCardToggle })
+        { c->setWantsKeyboardFocus (false); addChildComponent (c); }
+    }
+
+    struct BeforeCardLayout { juce::Rectangle<int> body, text, result, buttons; };
+    BeforeCardLayout beforeCardLayout() const
+    {
+        BeforeCardLayout L;
+        const auto S = stripLayout (stripCard());
+        const auto card = stripCard();
+        L.body = card.reduced (1, 1).withBottom (juce::roundToInt (S.hint.getY()) - 2);
+        auto r = L.body.reduced (10, 6);
+        L.buttons = r.removeFromBottom (30); r.removeFromBottom (4);
+        L.result = r.removeFromBottom (20); r.removeFromBottom (2);
+        L.text = r;
+        return L;
+    }
+
+    void refreshBeforeCard()
+    {
+        using R = zs::QuietCheck::Result;
+        const bool show = beforeCardShown();
+        const bool noisy = quiet.state() == R::Noisy;
+        quietButton.setVisible (show);
+        hideCardToggle.setVisible (show);
+        anywayButton.setVisible (show && noisy);
+        if (! show) return;
+        quietButton.setEnabled (! quiet.listening());
+        quietButton.setButtonText (quiet.state() == R::Idle ? PL ("Sprawdź ciszę (3 s)")
+                                 : quiet.listening()        ? PL ("Słucham…")
+                                                            : PL ("Sprawdź jeszcze raz"));
+        auto row = beforeCardLayout().buttons;
+        const juce::Font f (zs::type::body);
+        const int toggleW = juce::jmin (row.getWidth() / 2, f.getStringWidth (hideCardToggle.getButtonText()) + 34);
+        hideCardToggle.setBounds (row.removeFromRight (toggleW));
+        row.removeFromRight (10);
+        quietButton.setBounds (row.removeFromLeft (juce::jmin (row.getWidth(), f.getStringWidth (PL ("Sprawdź jeszcze raz")) + 36)));
+        row.removeFromLeft (8);
+        if (noisy) anywayButton.setBounds (row.removeFromLeft (juce::jmin (row.getWidth(), f.getStringWidth (anywayButton.getButtonText()) + 32)));
+        for (auto* c : { (juce::Component*) &quietButton, (juce::Component*) &anywayButton, (juce::Component*) &hideCardToggle })
+            c->toFront (false);
+    }
+
+    void drawBeforeCard (juce::Graphics& g, juce::Rectangle<int>)
+    {
+        using R = zs::QuietCheck::Result;
+        const auto L = beforeCardLayout();
+        g.setColour (Ink::panel());
+        g.fillRect (L.body);
+        g.setColour (Ink::textNext());
+        g.setFont (juce::Font (zs::type::small));
+        g.drawFittedText (PL (beforeText), L.text, juce::Justification::centredLeft, juce::jmax (1, L.text.getHeight() / 14), 1.0f);
+
+        auto res = L.result;
+        g.setFont (juce::Font (zs::type::small, juce::Font::bold));
+        switch (quiet.state())
+        {
+            case R::Idle:
+                g.setFont (juce::Font (zs::type::small));
+                g.setColour (Ink::textDim());
+                g.drawText (PL ("Sprawdź, czy w pokoju jest cicho — program posłucha 3 sekundy."), res, juce::Justification::centredLeft, true);
+                break;
+            case R::Listening:
+            {
+                g.setColour (Ink::textNext());
+                g.drawText (PL ("Słucham… nic nie mów"), res.removeFromLeft (180), juce::Justification::centredLeft, true);
+                auto bar = res.withSizeKeepingCentre (res.getWidth(), 6).withWidth (juce::jmin (220, res.getWidth())).toFloat();
+                g.setColour (Ink::edge()); g.fillRoundedRectangle (bar, 3.0f);
+                g.setColour (Ink::accent()); g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * (float) quiet.progress()), 3.0f);
+                break;
+            }
+            case R::Quiet:
+                g.setColour (Ink::green());
+                g.fillEllipse (res.toFloat().removeFromLeft (10.0f).withSizeKeepingCentre (8.0f, 8.0f));
+                g.drawText (PL ("Cicho — można nagrywać"), res.withTrimmedLeft (16), juce::Justification::centredLeft, true);
+                break;
+            case R::Noisy:
+                g.setColour (Ink::yellow());
+                g.fillEllipse (res.toFloat().removeFromLeft (10.0f).withSizeKeepingCentre (8.0f, 8.0f));
+                g.drawFittedText (PL ("Słyszę dźwięki w tle (np. telewizor). Wycisz je i sprawdź jeszcze raz"),
+                                  res.withTrimmedLeft (16), juce::Justification::centredLeft, 1, 0.85f);
+                break;
+        }
+    }
+
+    void tickBeforeCard()
+    {
+        const bool rec = recorder.isRecording();
+        if (rec && ! cardRecWas)
+        {
+            // "Nie pokazuj" dziala od nastepnego nagrania; wynik sprawdzenia
+            // dotyczyl tamtej chwili
+            cardWanted = settings.showBeforeRecording();
+            quiet.reset();
+        }
+        cardRecWas = rec;
+        if (rec || replacementMode)
+        {
+            bgWatch.reset();
+            if (bgWatchNoisy) { bgWatchNoisy = false; repaint (stripCard()); }
+            return;
+        }
+        const float level = recorder.inputLevel();
+        if (quiet.listening())
+        {
+            quiet.add (level, 1.0 / 30.0);
+            refreshBeforeCard();
+            repaint (stripCard());
+        }
+        bgWatch.add (level, 1.0 / 30.0);
+        const bool noisy = bgWatch.noisy();
+        if (noisy != bgWatchNoisy) { bgWatchNoisy = noisy; repaint (stripCard()); }
+    }
+
+public:
+
     juce::TextButton tRecord, tPause, tPlay, tRepeat, tEnd;
 
     void setupTransport()
@@ -598,7 +863,7 @@ public:
         tEnd.setButtonText (PL ("Zakończ nagranie"));     zs::Look::setIcon (tEnd, zs::Look::Icon::Stop);
         // R byl tylko pod klawiszem (przeglad ekranu nagrania 24.10)
         tRepeat.setButtonText (PL ("Powtórz wers")); zs::Look::setIcon (tRepeat, zs::Look::Icon::Loop);
-        tRepeat.setTooltip (PL ("Wróć na początek wersu i przeczytaj go jeszcze raz — nagranie trwa dalej (R)"));
+        tRepeat.setTooltip (PL ("Nagranie staje; przeczytaj wers jeszcze raz i kliknij „Nagraj od linii” (R)"));
         tRepeat.onClick = [this] { repeatLine(); };
         tRecord.setTooltip (PL ("Nagraj (spacja)")); tPause.setTooltip (PL ("Pauza (spacja)"));
         tPlay.setTooltip (PL ("Odsłuchaj od zaznaczonego miejsca")); tEnd.setTooltip (PL ("Zakończ nagranie (Esc)"));
@@ -615,13 +880,15 @@ public:
         const bool rec = recorder.isRecording();
         const bool resumeFromLine = pz.on && pz.selected && ! pz.resuming;
         tRecord.setButtonText (replacementMode ? PL ("Nagraj poprawkę") : (resumeFromLine ? PL ("Nagraj od linii") : PL ("Nagraj")));
-        tRecord.setTooltip (replacementMode ? PL ("Nagraj poprawkę zaznaczonego fragmentu") : (resumeFromLine
+        tRecord.setTooltip (replacementMode ? PL ("Nagraj poprawkę: od czerwonej linii do końca zaznaczenia (rozbieg i odliczanie)") : (resumeFromLine
             ? PL ("Wznowisz od czerwonej linii. Poprzednia wersja zostanie w folderze „surowe” (oryginały). Kliknij falę, aby zmienić miejsce.")
             : PL ("Nagraj (spacja)")));
         stripTip.setTooltip (pz.on
-            ? pz.selected
+            ? replacementMode ? PL ("Poprawka: czerwona linia to początek nagrania poprawki, żółta kreska — koniec zaznaczenia. Kliknij wers albo falę, żeby przesunąć linię (wcześniej wolno, za żółtą nie).")
+            : pz.selected
                 ? PL ("PAUZA. Czerwona linia wyznacza miejsce, od którego wznowisz nagranie. Kliknij falę lub wers, aby wybrać inne miejsce; poprzednia wersja zostanie w folderze „surowe” (oryginały).")
                 : PL ("PAUZA. Kliknij wers albo miejsce na fali, aby wskazać początek wznowienia. Kółkiem myszy przewiniesz nagranie.")
+            : (! rec && speech != nullptr && ! replacementMode) ? speech->whyNotDetail()   // dymek do "Tekst przewijasz strzałkami…"
             : juce::String());
         tRecord.setEnabled (! rec || (pz.on && ! pz.resuming));
         tPause.setEnabled (rec && ! pz.on);
@@ -630,10 +897,15 @@ public:
         const bool pauseAction = rec && ! pz.on;
         tRecord.setVisible (! pauseAction);
         tPause.setVisible (pauseAction);
-        tPlay.setEnabled (pz.on && ! pz.resuming);
+        tPlay.setEnabled (pz.on && ! pz.resuming && ! (replacementMode && ! replacementPicking()));
         tPlay.setButtonText (pz.playStartMs >= 0.0 ? PL ("Stop") : PL ("Odtwórz"));
         zs::Look::setIcon (tPlay, pz.playStartMs >= 0.0 ? zs::Look::Icon::Stop : zs::Look::Icon::Play);
         tEnd.setEnabled (rec);
+        {
+            const juce::String endText = replacementMode ? PL ("Zakończ poprawkę") : PL ("Zakończ nagranie");
+            if (tEnd.getButtonText() != endText)
+            { tEnd.setButtonText (endText); tEnd.setTooltip (replacementMode ? PL ("Zakończ poprawkę (spacja)") : PL ("Zakończ nagranie (Esc)")); }
+        }
         tRepeat.setEnabled (rec && ! pz.resuming && ! spans.empty());
         zs::Look::setKind (tRecord, (! rec || pz.on) ? zs::ui::ButtonKind::Primary : zs::ui::ButtonKind::Secondary);
         zs::Look::setKind (tPause, zs::ui::ButtonKind::Primary);
@@ -657,7 +929,7 @@ public:
         const int centreNeed = juce::jmax (widthOf (tRecord), widthOf (tPause));
         const int centreW = juce::jlimit (116, juce::jmax (116, W / 3), centreNeed);
         const int rest = juce::jmax (0, W - centreW - 2 * groupGap);
-        const int minLeft = juce::jmax (textW (previousButton.getButtonText()), textW (nextButton.getButtonText())) * 2 + gap;
+        const int minLeft = textW (navNextMid) * 2 + gap;
 
         const juce::String repeatLong = PL ("Powtórz wers"), repeatShort = PL ("Powtórz");
         const int playNeed = widthOf (tPlay), endNeed = widthOf (tEnd);
@@ -681,9 +953,10 @@ public:
         previousButton.setBounds (left.removeFromLeft (navW)); left.removeFromLeft (gap);
         nextButton.setBounds (left);
 
-        const bool compactNav = navW < 88;
-        zs::Look::setCompact (previousButton, compactNav);
-        zs::Look::setCompact (nextButton, compactNav);
+        // pelny podpis, krotszy ("Wers wyżej") albo jedno slowo — podpowiedz mowi reszte
+        const bool fullNav = navW >= textW (navNextFull), midNav = navW >= textW (navNextMid);
+        previousButton.setButtonText (fullNav ? navPrevFull : midNav ? navPrevMid : PL ("Wyżej"));
+        nextButton.setButtonText (fullNav ? navNextFull : midNav ? navNextMid : PL ("Niżej"));
         const bool compactMain = centre.getWidth() < centreNeed;
         zs::Look::setCompact (tRecord, compactMain);
         zs::Look::setCompact (tPause, compactMain);
@@ -711,8 +984,9 @@ public:
         const auto L = stripLayout (stripCard());
         if (L.wave.expanded (0.0f, 8.0f).contains (e.position) || L.labels.contains (e.position))
         {
-            const double t0 = pz.viewEnd - pauseViewSec;
-            selectTime (t0 + (e.position.x - L.wave.getX()) / L.wave.getWidth() * pauseViewSec);
+            const double t0 = replacementMode ? replacementViewFrom : pz.viewEnd - pauseViewSec;
+            const double len = replacementMode ? replacementViewTo - replacementViewFrom : pauseViewSec;
+            selectTime (t0 + (e.position.x - L.wave.getX()) / L.wave.getWidth() * len);
             return;
         }
         if (textCard().contains (e.getPosition()))
@@ -751,7 +1025,18 @@ public:
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
-        if (! pz.on) return;
+        if (! pz.on)
+        {
+            // przed startem i w trakcie: kolko przewija tekst o wers (bez Vosk
+            // to jedyna obok strzalek droga — tak mowi napis pod tekstem)
+            if (! noText() && textCard().contains (e.getPosition()))
+            {
+                wheelAcc += w.deltaY;
+                while (wheelAcc >= 0.12f)  { nudge (-1); wheelAcc -= 0.12f; }
+                while (wheelAcc <= -0.12f) { nudge (1);  wheelAcc += 0.12f; }
+            }
+            return;
+        }
         if (! pz.resuming && textCard().contains (e.getPosition()))
         {
             // na pauzie kolko przewija wersy, zeby znalezc miejsce startu
@@ -759,7 +1044,7 @@ public:
             repaint();
             return;
         }
-        if (! stripCard().contains (e.getPosition())) return;
+        if (! stripCard().contains (e.getPosition()) || replacementMode) return;
         pz.viewEnd = juce::jlimit (juce::jmin (pz.atSec, pz.historyStart + pauseViewSec), pz.atSec,
                                    pz.viewEnd - (double) (w.deltaY + w.deltaX) * 6.0);
         repaint();
@@ -785,11 +1070,16 @@ public:
         minuty, przewijane kolkiem, z czerwona linia "stad nagrasz od nowa". */
     void drawAim (juce::Graphics& g, juce::Rectangle<int> area)
     {
+        if (replacementMode && pz.on)
+        {
+            // przed startem poprawki: jak pauza — czerwona linia "stad nagrasz",
+            // zolta kreska na koncu zaznaczenia, na czerwono to, co zostanie zastapione
+            drawStrip (g, area, replacementAudio, 0.0, replacementRate, replacementViewFrom, replacementViewTo, true);
+            return;
+        }
         if (replacementMode)
         {
-            const double fromView = juce::jmax (0.0, replacementFrom - pauseViewSec * 0.6);
-            const double toView = juce::jmin ((double) replacementAudio.size() / replacementRate,
-                                               replacementTo + pauseViewSec * 0.4);
+            const double fromView = replacementViewFrom, toView = replacementViewTo;
             drawStrip (g, area, replacementAudio, 0.0, replacementRate, fromView, toView, false);
             const auto wave = stripLayout (area).wave;
             const auto xAt = [&] (double t) { return wave.getX() + (float) ((t - fromView) / juce::jmax (0.001, toView - fromView)) * wave.getWidth(); };
@@ -830,17 +1120,7 @@ public:
             static const std::vector<float> none;
             const double previewNow = previewBackingPositionSec >= 0.0 ? previewBackingPositionSec : 0.0;
             drawStrip (g, area, none, 0.0, 48000.0, previewNow - liveStripSec, previewNow, false);
-            // Bez rozpoznawania mowy: jedno zdanie tam, gdzie po starcie bedzie
-            // fala — wczesniej lezalo na tekscie promptera.
-            if (speech != nullptr && speech->whyNot().isNotEmpty() && ! noText())
-            {
-                const auto wave = stripLayout (area).wave.toNearestInt();
-                g.setColour (Ink::panel());
-                g.fillRect (wave);
-                g.setColour (Ink::textDim());
-                g.setFont (juce::Font (zs::type::small));
-                g.drawFittedText (speech->whyNot(), wave.reduced (4, 0), juce::Justification::centred, 3, 1.0f);
-            }
+            if (beforeCardShown()) drawBeforeCard (g, area);
             return;
         }
         double start = 0.0;
@@ -1054,7 +1334,7 @@ public:
                 g.setColour (Ink::red());
                 g.fillRect (juce::Rectangle<float> (x - 1.5f, wave.getY() - 2.0f, 3.0f, wave.getHeight() + 4.0f));
                 const juce::Font f (zs::type::small, juce::Font::bold);
-                const auto label = PL ("stąd wznowisz");
+                const auto label = replacementMode ? PL ("stąd nagrasz") : PL ("stąd wznowisz");
                 const float lw = (float) f.getStringWidth (label);
                 // przy prawym brzegu podpis po lewej stronie linii — inaczej wychodzil poza karte
                 const bool left = x + 6.0f + lw > wave.getRight();
@@ -1112,11 +1392,27 @@ public:
         // stan i podpowiedz: zawsze widac, czy sie nagrywa
         g.setFont (juce::Font (zs::type::small));
         juce::String text;
-        if (! recorder.isRecording() && ! previewLive)
+        if (! recorder.isRecording() && ! previewLive && ! (paused && replacementMode))
         {
-            g.setColour (Ink::textDim());
-            text = PL ("Tu zobaczysz falę nagrania  ·  Nagraj albo spacja — zacznij");
-            g.drawText (text, hint.toNearestInt(), juce::Justification::centredLeft);
+            // Jeden stan przed startem (audyt 29.11): gotowy, nic sie nie nagrywa.
+            // Bez rozpoznawania mowy — spokojna uwaga po prawej, szczegol w dymku.
+            auto row = hint.toNearestInt();
+            const juce::String note = speech != nullptr && ! noText() && ! replacementMode ? speech->whyNot() : juce::String();
+            const juce::Font small (zs::type::small);
+            if (bgWatchNoisy && ! beforeCardShown() && ! replacementMode)
+            {
+                g.setColour (Ink::yellow());
+                g.drawText (PL ("Słyszę dźwięki w tle — wycisz telewizor, radio lub muzykę"), row, juce::Justification::centredLeft, true);
+                return;
+            }
+            if (note.isNotEmpty() && small.getStringWidth (note) + 260 < row.getWidth())
+            {
+                g.setColour (Ink::textDim());
+                g.drawText (note, row.removeFromRight (small.getStringWidth (note) + 4), juce::Justification::centredRight);
+            }
+            g.setColour (Ink::textNext());
+            text = PL ("Gotowy — kliknij Nagraj albo spacja");
+            g.drawText (text, row, juce::Justification::centredLeft, true);
         }
         else if (paused)
         {
@@ -1127,9 +1423,16 @@ public:
             const auto area = hint.withTrimmedLeft (14.0f).toNearestInt();
             const auto pick = [&] (const juce::String& full, const juce::String& brief)
             { return juce::Font (zs::type::small).getStringWidth (full) <= area.getWidth() ? full : brief; };
-            text = pz.ahead    ? pick (PL ("PAUZA  ·  tego wersu jeszcze nie czytałeś — kliknij ten, przy którym jesteś, albo wcześniejszy"),
+            if (replacementMode)
+                text = pz.ahead ? pick (PL ("POPRAWKA  ·  linia nie może stać za końcem zaznaczenia (żółta kreska) — kliknij wcześniej"),
+                                        PL ("POPRAWKA  ·  kliknij przed żółtą kreską"))
+                     : countdownStart >= 0.0 ? PL ("POPRAWKA  ·  za chwilę nagrywanie od czerwonej linii")
+                     : pick (PL ("POPRAWKA  ·  nagrasz od czerwonej linii do żółtej  ·  kliknij wers albo falę, żeby przesunąć linię"),
+                             PL ("POPRAWKA  ·  kliknij wers albo falę, żeby przesunąć linię"));
+            else
+            text = pz.ahead    ? pick (PL ("PAUZA  ·  tego wersu jeszcze nie czytasz — kliknij ten, przy którym jesteś, albo wcześniejszy"),
                                        PL ("PAUZA  ·  ten wers jeszcze przed Tobą — kliknij wcześniejszy"))
-                 : pz.tooOld   ? pick (PL ("PAUZA  ·  ten wers jest dalej niż 5 minut wstecz — tak daleko nie wznowisz; nagraj poprawkę w „Posłuchaj całości”"),
+                 : pz.tooOld   ? pick (PL ("PAUZA  ·  ten wers jest dalej niż 5 minut wstecz — tak daleko nie wznowisz; nagraj poprawkę w „Posłuchaj i popraw”"),
                                        PL ("PAUZA  ·  za daleko wstecz — nagraj poprawkę po nagraniu"))
                  : pz.resuming ? PL ("PAUZA  ·  za chwilę nagrywanie od czerwonej linii")
                  : pz.selected ? PL ("PAUZA  ·  Wznowisz od czerwonej linii")
@@ -1374,6 +1677,7 @@ public:
         layoutDirty = true;
         stripTip.setBounds (stripCard());
         layoutTransport();
+        refreshBeforeCard();
         auto bar = textCard().removeFromBottom (barHeight).reduced (12, 8);
         const juce::Font f (zs::type::body);
         const auto fit = [&] (juce::Button& b) { return f.getStringWidth (b.getButtonText()) + 24; };
@@ -1455,6 +1759,7 @@ private:
     {
         // model mowy wczytal sie po tekscie: zamienniki liczymy teraz, w tle
         if (subs == nullptr && ! recorder.isRecording()) prepareSubstitutes();
+        tickBeforeCard();
         if (! running) return;
 
         const bool rec = recorder.isRecording();
@@ -1711,7 +2016,7 @@ private:
         g.drawRoundedRectangle (box.reduced (1.0f), 10.0f, 1.5f);
         g.setColour (Ink::textNow());
         g.setFont (juce::Font (zs::type::small + 1.0f));
-        g.drawFittedText (PL ("Bez rozpoznawania mowy R tylko cofa tekst. Pomyłkę wytniesz po nagraniu, w „Posłuchaj całości”."),
+        g.drawFittedText (PL ("Bez rozpoznawania mowy R tylko cofa tekst. Pomyłkę wytniesz po nagraniu, w „Posłuchaj i popraw”."),
                           box.reduced (14.0f, 6.0f).toNearestInt(), juce::Justification::centred, 2);
     }
 
@@ -1847,7 +2152,8 @@ private:
                         t.removeFromTop (t.getHeight() / 2), juce::Justification::bottomLeft);
             g.setColour (Ink::textNext());
             g.setFont (juce::Font (zs::type::small));
-            g.drawText (replacementMode ? PL ("Zaznaczone miejsce jest na czerwono. Najpierw usłyszysz rozbieg, potem nagrywasz poprawkę.")
+            g.drawText (replacementMode ? PL ("Kliknij falę, żeby przesunąć czerwoną linię. „Odtwórz” — posłuchaj; „Nagraj poprawkę” — rozbieg i nagranie.")
+
                                         : PL ("Pomyłka? Pauza (spacja), kliknij falę tam, skąd chcesz wznowić, i Nagraj od linii."),
                         t, juce::Justification::topLeft);
             return;
@@ -1957,9 +2263,10 @@ private:
         juce::String label;
         juce::Colour col;
 
-        if (! running || ! recorder.isRecording())
-                                        { label = PL ("CZEKA");        col = Ink::textDim(); }
-        else if (pz.on)                 { label = PL ("PAUZA");        col = Ink::yellow(); }
+        // przed startem bez plakietki: stan mowi lampka i zegar ("GOTOWY"),
+        // a "CZEKA" obok "Nagraj" bylo trzecim slowem na to samo (audyt 29.11)
+        if (! running || ! recorder.isRecording()) return;
+        if (pz.on)                 { label = PL ("PAUZA");        col = Ink::yellow(); }
         else if (follower.waitingToResume())
                                         { label = PL ("CZEKAM NA GŁOS"); col = Ink::textNext(); }
         else if (! follower.hasStarted())
@@ -2063,6 +2370,8 @@ private:
     std::vector<float> replacementAudio;
     double replacementRate = 48000.0, replacementFrom = 0.0, replacementTo = 0.0;
     int replacementFirstWord = 0;
+    std::vector<tw::LineMark> replacementLineMarks;   ///< wersy poprawianego nagrania (.wersy.txt)
+    double replacementViewFrom = 0.0, replacementViewTo = 0.0;   ///< widok fali przed startem poprawki
     std::string journalText;             ///< ostatnio zapisany dziennik (TakeJournal.h)
     juce::uint32 journalAtMs = 0;
     std::vector<tw::Event> liveEvents;                 ///< zdarzenia lampki tego nagrania

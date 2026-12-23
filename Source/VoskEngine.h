@@ -69,17 +69,41 @@ public:
 
     State state() const noexcept { return status.load(); }
 
-    /** Jedno zdanie dla czlowieka, gdy rozpoznawania nie ma. */
+    /** Jedno spokojne zdanie dla czlowieka, gdy rozpoznawania nie ma (audyt
+        29.11: "Zainstaluj program instalatorem" pod tekstem straszylo ludzi,
+        ktorzy wlasnie zainstalowali program). Szczegol i co zrobic: whyNotDetail()
+        — w dymku. */
     juce::String whyNot() const
     {
         switch (state())
         {
-            case State::NoLibrary: return juce::String (juce::CharPointer_UTF8 (
-                "Automatyczne śledzenie tekstu jest wyłączone. Możesz nagrywać, ale tekst nie pójdzie za głosem, a R tylko zaproponuje miejsce. Zainstaluj program instalatorem."));
-            case State::NoModel:   return juce::String (juce::CharPointer_UTF8 (
-                "Automatyczne śledzenie tekstu jest wyłączone. Możesz nagrywać, ale tekst nie pójdzie za głosem, a R tylko zaproponuje miejsce."));
+            case State::NoLibrary:
+            case State::NoModel:
             case State::Failed:    return juce::String (juce::CharPointer_UTF8 (
-                "Model mowy nie dał się wczytać — prompter liczy sylaby."));
+                "Tekst przewijasz strzałkami lub kółkiem myszy."));
+            default:               return {};
+        }
+    }
+
+    /** Szczegol do dymka: czego brakuje i co z tym zrobic. Instalator kladzie
+        libvosk.dll i model obok programu, wiec brak ktoregos z nich to
+        naprawde niepelna instalacja. */
+    juce::String whyNotDetail() const
+    {
+        switch (state())
+        {
+            case State::NoLibrary: return juce::String (juce::CharPointer_UTF8 (
+                "Tekst nie przesuwa się sam za głosem, bo obok programu brakuje pliku libvosk.dll "
+                "(rozpoznawanie mowy). Nagrywasz normalnie — tekst przewijasz strzałkami lub kółkiem myszy. "
+                "Żeby tekst szedł sam: uruchom jeszcze raz instalator Zielonego światła (Twoje nagrania zostaną)."));
+            case State::NoModel:   return juce::String (juce::CharPointer_UTF8 (
+                "Tekst nie przesuwa się sam za głosem, bo obok programu brakuje folderu "))
+                + juce::String (modelFolder) + juce::String (juce::CharPointer_UTF8 (
+                " (model mowy). Nagrywasz normalnie — tekst przewijasz strzałkami lub kółkiem myszy. "
+                "Żeby tekst szedł sam: uruchom jeszcze raz instalator Zielonego światła (Twoje nagrania zostaną)."));
+            case State::Failed:    return juce::String (juce::CharPointer_UTF8 (
+                "Model mowy nie dał się wczytać — tekst idzie za głosem w przybliżeniu (po sylabach). "
+                "Gdy się rozjedzie, przewiń go strzałkami lub kółkiem myszy."));
             default:               return {};
         }
     }

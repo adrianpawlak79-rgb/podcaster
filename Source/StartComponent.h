@@ -26,6 +26,7 @@
 #include "TourOverlay.h"
 #include "StepBar.h"
 #include "Version.h"
+#include "FinishedFiles.h"
 
 class StartComponent : public juce::Component
 {
@@ -72,7 +73,7 @@ public:
         addAndMakeVisible (equipmentButton);
 
         flow.setSteps ({ PL ("Ekran startowy"), PL ("Przygotowanie"), PL ("Nagranie"),
-                         PL ("Miks"), PL ("Posłuchaj całości") });
+                         PL ("Posłuchaj i popraw"), PL ("Miks") });
         flow.setTileMode();
         flow.setCurrent (0);
         addAndMakeVisible (flow);
@@ -109,7 +110,7 @@ public:
                 it.when = f.getLastModificationTime();
                 if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) })
                     if (r->sampleRate > 0) it.seconds = (double) r->lengthInSamples / r->sampleRate;
-                it.mixed = f.getSiblingFile (f.getFileNameWithoutExtension() + "__miks.wav").existsAsFile();
+                it.mixed = zs::gotowe::hasMix (f);
                 recent.push_back (it);
             }
         }
@@ -141,7 +142,7 @@ public:
         zs::ScreenFrame::paintPanel (g, L.left);
         auto a = L.left.reduced (pad, pad);
         const bool compact = getHeight() < 700;
-        caption (g, PL ("NOWY PROJEKT"), a.removeFromTop (18));
+        caption (g, PL ("NOWY ODCINEK"), a.removeFromTop (18));
         g.setColour (I::textNow()); g.setFont (juce::Font (zs::type::title, juce::Font::bold));
         g.drawText (PL ("Co dziś nagrywamy?"), a.removeFromTop (compact ? 36 : 44), juce::Justification::centredLeft);
         g.setColour (I::textNext()); g.setFont (juce::Font (zs::type::small));
@@ -245,7 +246,7 @@ public:
     {
         namespace T = zs::tour;
         std::vector<zs::TourStep> s;
-        s.push_back (T::of (nameInput, T::T ("Wpisz nazwę projektu. Pod tą nazwą zapisze się nagranie.")));
+        s.push_back (T::of (nameInput, T::T ("Wpisz nazwę odcinka. Pod tą nazwą zapisze się nagranie i gotowy plik.")));
         s.push_back (T::rectIn (*this, [this] { const auto L = layout(); return L.voiceCard.getUnion (L.musicCard); },
                                 T::T ("Sam głos — podcast, lektor. Głos z podkładem — muzyka będzie słyszalna w słuchawkach.")));
         s.push_back (T::rectIn (*this, [this] { const auto L = layout(); return L.withText.getUnion (L.withoutText); },

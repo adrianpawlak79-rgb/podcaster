@@ -35,6 +35,7 @@ $CXX $FLAGS fala-test.cpp        -o fala-test
 $CXX $FLAGS znaczki-test.cpp     -o znaczki-test
 $CXX $FLAGS lista-ciec-test.cpp  -o lista-ciec-test
 $CXX $FLAGS samouczek-test.cpp  -o samouczek-test
+$CXX $FLAGS cisza-test.cpp      -o cisza-test
 
 ./lamp-test
 ./dynamics-test
@@ -69,6 +70,7 @@ espeak-ng -v pl -s 150 -w /tmp/mowa.wav \
 ./znaczki-test
 ./lista-ciec-test
 ./samouczek-test
+./cisza-test
 
 # Punch and roll na prawdziwych plikach (JUCE, CMake: cel PunchPlikTest)
 if [ -x ../build-linux/PunchPlikTest_artefacts/Release/PunchPlikTest ]; then

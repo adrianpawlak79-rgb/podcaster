@@ -64,17 +64,32 @@ inline std::vector<float> frameDb (const std::vector<float>& x, double sr, doubl
     return db;
 }
 
+/** Ciag ramek jest mowa, gdy jego szczyt siega najwyzej tyle dB pod glosna mowe. */
+constexpr float loudBelowDb = 12.0f;
+
+/** Glosna mowa: 95. percentyl ramek (dB). */
+inline float loudSpeechDb (const std::vector<float>& db)
+{
+    if (db.empty()) return -200.0f;
+    std::vector<float> s (db);
+    const size_t k = (size_t) (0.95 * (double) (s.size() - 1));
+    std::nth_element (s.begin(), s.begin() + (long) k, s.end());
+    return s[k];
+}
+
 /** Prog "tu ktos mowi": 30 dB pod glosna mowa (95. percentyl ramek), nie nizej niz -60 dBFS. */
 inline float speechThreshold (const std::vector<float>& db)
 {
     if (db.empty()) return -60.0f;
-    std::vector<float> s (db);
-    const size_t k = (size_t) (0.95 * (double) (s.size() - 1));
-    std::nth_element (s.begin(), s.begin() + (long) k, s.end());
-    return std::max (-60.0f, s[k] - 30.0f);
+    return std::max (-60.0f, loudSpeechDb (db) - 30.0f);
 }
 
-/** Cisza na poczatku i koncu (s). Mowa = 3 ramki z rzedu nad progiem (pojedynczy stuk sie nie liczy). */
+/** Cisza na poczatku i koncu (s). Mowa = co najmniej 3 ramki z rzedu nad
+    progiem (pojedynczy stuk sie nie liczy), a w tym ciagu choc jedna ramka
+    najwyzej loudBelowDb pod glosna mowa. Bez drugiego warunku telewizor w
+    tle (szczyty ok. 20 dB pod mowa, nad progiem -30 dB) byl "mowa" i nic sie
+    nie przycinalo (raport audio 29.11, W3: 4 s i 6 s z telewizorem -> 0,2 i
+    0,56 s ciszy). Slowa maja szczyty kilka dB od glosnej mowy. */
 inline void edgeSilence (const std::vector<float>& x, double sr, double& lead, double& trail)
 {
     lead = trail = 0.0;
@@ -82,19 +97,29 @@ inline void edgeSilence (const std::vector<float>& x, double sr, double& lead, d
     const auto db = frameDb (x, sr, f);
     if (db.empty()) return;
     const float thr = speechThreshold (db);
-    const int need = 3;
-    int first = -1, last = -1, run = 0;
-    for (int i = 0; i < (int) db.size(); ++i)
+    const float loud = loudSpeechDb (db) - loudBelowDb;
+    const int need = 3, n = (int) db.size();
+    struct Run { int a, b; bool loud; };   // [a, b), ciagi nad progiem
+    std::vector<Run> runs;
+    for (int a = 0; a < n;)
     {
-        run = db[(size_t) i] > thr ? run + 1 : 0;
-        if (run == need) { first = i - need + 1; break; }
+        if (db[(size_t) a] <= thr) { ++a; continue; }
+        int b = a; float mx = -200.0f;
+        while (b < n && db[(size_t) b] > thr) mx = std::max (mx, db[(size_t) b++]);
+        if (b - a >= need) runs.push_back ({ a, b, mx >= loud });
+        a = b;
     }
-    run = 0;
-    for (int i = (int) db.size() - 1; i >= 0; --i)
-    {
-        run = db[(size_t) i] > thr ? run + 1 : 0;
-        if (run == need) { last = i + need - 1; break; }
-    }
+    int fi = -1, la = -1;
+    for (int r = 0; r < (int) runs.size(); ++r)
+        if (runs[(size_t) r].loud) { if (fi < 0) fi = r; la = r; }
+    if (fi < 0) { lead = 0.0; trail = 0.0; return; }
+    // Jeden cichszy ciag tuz obok (do 0,3 s) nalezy jeszcze do mowy: oddech
+    // przed pierwszym slowem, wybrzmienie ostatniego. Tylko jeden, zeby
+    // telewizor nie doklejal sie ciag za ciagiem.
+    const int near = (int) (0.3 / f);
+    if (fi > 0 && runs[(size_t) fi].a - runs[(size_t) fi - 1].b <= near) --fi;
+    if (la + 1 < (int) runs.size() && runs[(size_t) la + 1].a - runs[(size_t) la].b <= near) ++la;
+    const int first = runs[(size_t) fi].a, last = runs[(size_t) la].b - 1;
     if (first < 0 || last < first) { lead = 0.0; trail = 0.0; return; }   // same cisza: nic nie ruszamy
     const double total = (double) x.size() / sr;
     lead  = first * f;

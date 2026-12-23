@@ -24,13 +24,20 @@ Zielone światło: Windows, C++17 + JUCE 7. Lampka nagrania, prompter, miks z g�
 ## Zadania dla Gemini przez GitHub
 Zgłoszenie (issue) z etykietą `gemini`, nadaną przez właściciela repo, uruchamia `.github/workflows/gemini.yml`: Gemini robi zadanie na maszynie GitHuba, a automat robi commit na gałęzi `gemini/zgloszenie-<nr>`, puszcza `Tests/ci.sh` i otwiera PR z wynikiem. Wymaga sekretu `GEMINI_API_KEY`. Treść zgłoszenia ma być samowystarczalna (przykłady: `Tools/ZADANIA.md`).
 
+## Wydanie
+1. Podbij wersję w `CMakeLists.txt` (`project(... VERSION x.y.z)`, plik CRLF) w osobnym commicie „Wersja x.y.z”.
+2. Scal gałąź do `main` (PR, testy i `Instalator` zielone).
+3. Postaw tag `vX.Y.Z` na `main`. Workflow `Instalator` odrzuci tag niezgodny z wersją z CMake, zbuduje instalator i założy draft Release (opis z instrukcją SmartScreen).
+4. Sprawdź draft: nazwa pliku z właściwą wersją, opis zgodny z `README.md`. Najlepiej przymierz instalator na czystym Windows. Potem „Publish”.
+5. Fałszywy alarm Defendera (instalator nie jest podpisany): zgłoś plik jako fałszywe wykrycie w Microsoft Security Intelligence (https://www.microsoft.com/wdsi/filesubmission).
+
 ## Budowanie
     cmake -B build -DZS_JUCE_PATH=/sciezka/do/JUCE-7.0.12
     cmake --build build
 Cross-kompilacja Linux→Windows: `mingw-toolchain.cmake`.
 
 ## Stan i plan
-- `main` jest aktualny (październik 2026): ekran startowy, przygotowanie z kreatorem sprzętu, nagranie z prompterem (Vosk), pauzą, R i cięciem, miks z trzema brzmieniami i torem modułów, „Posłuchaj całości” na gotowym miksie (cięcia, poprawki, znaczniki wątpliwości) i zapis WAV i MP3 (4 kroki od 29.11.2026), instalator (NSIS), podkład muzyczny (krok 1: muzyka w słuchawkach). Plik `README.md` jest nieaktualny.
+- `main` jest aktualny (październik 2026): ekran startowy, przygotowanie z kreatorem sprzętu, nagranie z prompterem (Vosk), pauzą, R i cięciem, „Posłuchaj i popraw” na surowym nagraniu (cięcia, poprawki z przesuwaną czerwoną linią, znaczniki wątpliwości), potem miks z trzema brzmieniami i torem modułów i zapis WAV i MP3 (kolejność od 29.11.2026), instalator (NSIS), podkład muzyczny (krok 1: muzyka w słuchawkach).
 - Wygląd: specyfikacja „ciemny sprzęt z poświatą” w `Docs/projekt/ciemny-sprzet/`. Paleta w `Source/UiRules.h`, rysowanie w `Source/Look.h`, ramy ekranów w `Source/ScreenFrame.h`.
 - Podkład muzyczny (wątek audio, synchronizacja: `Recorder.h`, `Backing.h`, `DSP/EditedView.h`) robi Claude. Nie zmieniaj tych plików bez uzgodnienia w PR.
 - Prompter: Vosk (słownik ograniczony do słów skryptu), licznik sylab jako rezerwa, tylko do 6 s po ostatnim rozpoznanym słowie.
@@ -39,4 +46,4 @@ Cross-kompilacja Linux→Windows: `mingw-toolchain.cmake`.
 Pliki z końcówkami CRLF zostają w CRLF (m.in. `Source/MainComponent.h`, `Source/PrompterComponent.h`, `Source/ReviewComponent.h`, `Source/Main.cpp`, `CMakeLists.txt`). Nie zmieniaj końcówek całego pliku przy małej zmianie.
 
 ## Podgląd ekranów bez mikrofonu
-`"Zielone swiatlo" --preview-ui plik.png <tryb> [nagranie.wav]`. Tryby: `witaj`, `settings`, `wizard`, `prompter`, `prompter-rec`, `prompter-znaczki`, `prompter-wskazanie`, `review` (Miks), `review-ciecia` (powtórki po R po awarii), `posluchaj`, `posluchaj-zaznaczenie`, `posluchaj-znaczniki`, `posluchaj-po-cieciu`, `tor`, `done` (po zapisie), `pomoc`, `pomoc-skroty`, `pomoc-awaria`, `powitanie`, `przewodnik-start`, `przewodnik-przygotowanie`, `przewodnik-nagranie`, `przewodnik-miks`, `przewodnik-posluchaj`, `przewodnik-gotowe`; dopisek `-small` daje okno 960×640. Zmiany wyglądu pokazuj w PR zrzutami w obu rozmiarach.
+`"Zielone swiatlo" --preview-ui plik.png <tryb> [nagranie.wav]`. Tryby: `witaj`, `settings`, `wizard`, `prompter`, `prompter-rec`, `prompter-znaczki`, `prompter-wskazanie`, `przed-nagraniem` (karta przed nagraniem, cicho), `przed-nagraniem-tlo` (słychać tło), `review` (Miks), `review-ciecia` (powtórki po R po awarii), `posluchaj` („Posłuchaj i popraw”), `posluchaj-zaznaczenie`, `posluchaj-znaczniki`, `posluchaj-po-cieciu`, `poprawka-linia` (nagranie poprawki przed startem, linia przesunięta; bez pliku WAV), `tor`, `done` (po zapisie), `pomoc`, `pomoc-skroty`, `pomoc-awaria`, `powitanie`, `przewodnik-start`, `przewodnik-przygotowanie`, `przewodnik-nagranie`, `przewodnik-miks`, `przewodnik-posluchaj`, `przewodnik-gotowe`; dopisek `-small` daje okno 960×640. Zmiany wyglądu pokazuj w PR zrzutami w obu rozmiarach.

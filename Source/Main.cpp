@@ -71,7 +71,9 @@ countries: pl
             if(mode=="small") preview.setSize(960,640);
             if(mode=="wizard") preview.previewWizard();
             if(mode=="recording") preview.previewRecording(false);
-            if(mode=="prompter-rec") preview.previewRecording(true);
+            if(mode=="prompter-rec") preview.previewRecordingRunning();
+            if(mode=="przed-nagraniem") preview.previewBeforeRecording(false);
+            if(mode=="przed-nagraniem-tlo") preview.previewBeforeRecording(true);
             if(mode=="prompter-podklad") { preview.previewRecording(true); preview.previewBacking(false); }
             if(mode=="prompter-podklad-pauza") { preview.previewRecording(true); preview.previewBacking(true); }
             if(mode=="prompter-znaczki") { preview.previewRecording(true); preview.previewMarks(); }
@@ -103,6 +105,8 @@ countries: pl
             if(mode=="replace") preview.previewReplacementSelection(fixture);
             if(mode=="replace-after") preview.previewReplacementAfter(fixture);
             if(mode=="replace-recording") preview.previewReplacementRecording();
+            if(mode=="poprawka-linia") preview.previewReplacementRecording(true);
+
             if(mode=="done") preview.previewReview(fixture,false,true);
             if(mode=="posluchaj") preview.previewReview(fixture,true);
             if(mode=="posluchaj-zaznaczenie") preview.previewReplacementSelection(fixture);
